@@ -13,7 +13,22 @@ import (
 )
 
 // openHandler intercepts file opens (like redirects) to route them to MemMapFs.
+// Every error is returned as an *os.PathError: mvdan.cc/sh prints those and
+// sets status 1, but halts the whole script on any other error, such as a
+// refused URL or an exceeded session quota.
 func (s *Shell) openHandler(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
+	f, err := s.open(ctx, path, flag, perm)
+	if err != nil {
+		var pe *os.PathError
+		if !errors.As(err, &pe) {
+			err = &os.PathError{Op: "open", Path: path, Err: err}
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
+func (s *Shell) open(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
 	// Intercept URL reads before path resolution. filepath.Join/Clean would
 	// mangle "http://host/path" into "/http:/host/path", so we must check first.
 	if strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://") {
