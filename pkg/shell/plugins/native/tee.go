@@ -63,7 +63,7 @@ func runTee(ctx context.Context, args []string) error {
 		if appendMode {
 			f, err = sc.FS.OpenFile(absPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 		} else {
-			f, err = sc.FS.Create(absPath)
+			f, err = createFile(sc.FS, absPath)
 		}
 		if err != nil {
 			return fmt.Errorf("tee: %s: %w", t, err)

@@ -181,7 +181,7 @@ func tarCreate(hc interp.HandlerContext, sc plugins.ShellContext, archiveFile st
 	if archiveFile == "" || archiveFile == "-" {
 		dest = hc.Stdout
 	} else {
-		f, err := sc.FS.Create(sc.ResolvePath(archiveFile))
+		f, err := createFile(sc.FS, sc.ResolvePath(archiveFile))
 		if err != nil {
 			return fmt.Errorf("tar: %w", err)
 		}

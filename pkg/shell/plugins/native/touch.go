@@ -74,7 +74,7 @@ func runTouch(ctx context.Context, args []string) error {
 				if noCreate {
 					continue
 				}
-				f, err := sc.FS.Create(absPath)
+				f, err := createFile(sc.FS, absPath)
 				if err != nil {
 					return fmt.Errorf("touch: cannot touch '%s': %w", target, err)
 				}

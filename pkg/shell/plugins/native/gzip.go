@@ -166,7 +166,7 @@ func (g GzipPlugin) Run(ctx context.Context, args []string) error {
 				fmt.Fprintf(hc.Stderr, "gzip: %s: %v\n", f, err)
 				continue
 			}
-			outFile, err := sc.FS.Create(outAbs)
+			outFile, err := createFile(sc.FS, outAbs)
 			if err != nil {
 				fmt.Fprintf(hc.Stderr, "gzip: %s: %v\n", outName, err)
 				continue
@@ -190,7 +190,7 @@ func (g GzipPlugin) Run(ctx context.Context, args []string) error {
 					fmt.Fprintf(hc.Stderr, "gzip: %s: %v\n", f, err)
 					continue
 				}
-				outFile, err := sc.FS.Create(outAbs)
+				outFile, err := createFile(sc.FS, outAbs)
 				if err != nil {
 					fmt.Fprintf(hc.Stderr, "gzip: %s: %v\n", outName, err)
 					continue

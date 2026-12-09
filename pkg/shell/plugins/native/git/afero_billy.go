@@ -44,7 +44,8 @@ func (a *aferoFS) abs(path string) string {
 // --------------------------------------------------------------------------
 
 func (a *aferoFS) Create(filename string) (billy.File, error) {
-	f, err := a.fs.Create(a.abs(filename))
+	// Not a.fs.Create: afero.MemMapFs.Create gives new files mode 0.
+	f, err := a.fs.OpenFile(a.abs(filename), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, err
 	}

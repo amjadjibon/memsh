@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
+	"github.com/spf13/afero"
 	"golang.org/x/term"
 	"mvdan.cc/sh/v3/interp"
 )
@@ -30,6 +31,16 @@ func (cr *contextReader) Read(p []byte) (int, error) {
 	default:
 		return cr.r.Read(p)
 	}
+}
+
+// defaultFileMode is the mode of a newly created regular file, as with the
+// usual umask of 022.
+const defaultFileMode os.FileMode = 0o644
+
+// createFile creates or truncates name like os.Create. Use it instead of
+// fs.Create: afero.MemMapFs.Create gives new files mode 0.
+func createFile(fs afero.Fs, name string) (afero.File, error) {
+	return fs.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, defaultFileMode)
 }
 
 func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {

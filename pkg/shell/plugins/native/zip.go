@@ -155,7 +155,7 @@ func runZip(ctx context.Context, args []string) error {
 		return fmt.Errorf("zip: %w", err)
 	}
 
-	f, err := sc.FS.Create(archivePath)
+	f, err := createFile(sc.FS, archivePath)
 	if err != nil {
 		return fmt.Errorf("zip: %w", err)
 	}

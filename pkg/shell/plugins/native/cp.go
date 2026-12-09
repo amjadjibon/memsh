@@ -93,7 +93,12 @@ func cpFile(fs afero.Fs, src, dst string) error {
 		return fmt.Errorf("cp: %w", err)
 	}
 	defer in.Close()
-	out, err := fs.Create(dst)
+	info, err := in.Stat()
+	if err != nil {
+		return fmt.Errorf("cp: %w", err)
+	}
+	// A new file takes the source's permissions, as with GNU cp.
+	out, err := fs.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
 	if err != nil {
 		return fmt.Errorf("cp: %w", err)
 	}

@@ -330,7 +330,7 @@ func curlFetch(
 	}
 
 	if outPath != "" {
-		f, createErr := sc.FS.Create(outPath)
+		f, createErr := createFile(sc.FS, outPath)
 		if createErr != nil {
 			return fmt.Errorf("cannot create output file '%s': %w", outPath, createErr)
 		}
