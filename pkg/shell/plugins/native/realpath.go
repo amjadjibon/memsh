@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
@@ -38,7 +39,9 @@ func (RealpathPlugin) Run(ctx context.Context, args []string) error {
 	}
 
 	for _, p := range paths {
-		fmt.Fprintln(hc.Stdout, sc.ResolvePath(p))
+		// ResolvePath returns absolute paths unchanged; the virtual FS has no
+		// symlinks, so cleaning "." and ".." gives the canonical path.
+		fmt.Fprintln(hc.Stdout, filepath.Clean(sc.ResolvePath(p)))
 	}
 	return nil
 }

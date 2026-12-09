@@ -23,6 +23,17 @@ func TestRealpath(t *testing.T) {
 		}
 	})
 
+	t.Run("dot and dot-dot components are removed", func(t *testing.T) {
+		var buf strings.Builder
+		s := NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
+		if err := s.Run(ctx, "realpath /a/../a/./b// /"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := strings.TrimSpace(buf.String()); got != "/a/b\n/" {
+			t.Errorf("got %q, want /a/b and /", got)
+		}
+	})
+
 	t.Run("multiple paths, one per line", func(t *testing.T) {
 		var buf strings.Builder
 		s := NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
