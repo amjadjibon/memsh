@@ -556,6 +556,10 @@ func sourceURL(ctx context.Context, url string, dialer *network.Dialer) ([]byte,
 	req.Header.Set("User-Agent", "memsh/1.0")
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Never use the host's HTTP(S)_PROXY: the policy dialer would then only
+	// see the proxy's address, and the proxy would fetch any destination,
+	// private and metadata addresses included.
+	transport.Proxy = nil
 	if dialer != nil {
 		transport.DialContext = dialer.DialContext
 	}
