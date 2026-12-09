@@ -42,10 +42,11 @@ type sedCmd struct {
 	inRange  bool
 	rangeEnd int // last line of a +N or numeric range once it started
 
-	text  string // a, i, c text; b, t, T label; r filename
-	block int    // for '{': index just past the matching '}'
-	jump  int    // for b, t, T: resolved target index (-1 = end of script)
-	code  int    // q, Q exit code
+	text    string // a, i, c text; b, t, T label; r, R, w, W filename
+	block   int    // for '{': index just past the matching '}'
+	jump    int    // for b, t, T: resolved target index (-1 = end of script)
+	code    int    // q, Q exit code
+	lineLen int    // l wrap width; -1 = the -l option's
 
 	// s///
 	sub *sedSubst
@@ -61,6 +62,7 @@ type sedSubst struct {
 	occurrence  int // replace only the Nth match (and later ones with g)
 	print       bool
 	insensitive bool
+	wfile       string // w flag: also write the result here
 }
 
 // sedReplPart is a literal, a group reference (& is group 0), or a GNU case
@@ -321,13 +323,22 @@ func (p *sedParser) parseCmdArgs(cmd *sedCmd, labels map[string]int) error {
 	case 'a', 'i', 'c':
 		cmd.text = p.readText()
 		return nil
-	case 'r':
+	case 'r', 'R', 'w', 'W':
 		p.skipSpace()
 		cmd.text = p.readToEOL()
 		if cmd.text == "" {
 			return p.errorf("missing filename in r/R/w/W commands")
 		}
 		return nil
+	case 'l':
+		p.skipSpace()
+		cmd.lineLen = -1
+		if !p.eof() && p.peek() >= '0' && p.peek() <= '9' {
+			cmd.lineLen = p.readNumber()
+		}
+		return p.endCmd()
+	case 'e':
+		return p.errorf("the `e' command is not supported")
 	case 's':
 		return p.parseSubst(cmd)
 	case 'y':
@@ -425,8 +436,15 @@ func (p *sedParser) parseSubst(cmd *sedCmd) error {
 		case c >= '1' && c <= '9':
 			sub.occurrence = p.readNumber()
 			continue
-		case c == 'w' || c == 'e':
-			return p.errorf("the `%c' flag of the `s' command is not supported", c)
+		case c == 'w':
+			p.pos++
+			p.skipSpace()
+			if sub.wfile = p.readToEOL(); sub.wfile == "" {
+				return p.errorf("missing filename in r/R/w/W commands")
+			}
+			goto done
+		case c == 'e':
+			return p.errorf("the `e' flag of the `s' command is not supported")
 		default:
 			goto done
 		}

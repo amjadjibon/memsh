@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
 	"github.com/spf13/afero"
@@ -21,7 +23,7 @@ type SedPlugin struct{}
 func (SedPlugin) Name() string        { return "sed" }
 func (SedPlugin) Description() string { return "stream editor for filtering and transforming text" }
 func (SedPlugin) Usage() string {
-	return "sed [-n] [-E|-r] [-s] [-i[SUFFIX]] [-e SCRIPT]... [-f FILE]... [SCRIPT] [FILE...]"
+	return "sed [-n] [-E|-r] [-s] [-i[SUFFIX]] [-l N] [-e SCRIPT]... [-f FILE]... [SCRIPT] [FILE...]"
 }
 func (SedPlugin) Run(ctx context.Context, args []string) error { return runSed(ctx, args) }
 
@@ -36,10 +38,19 @@ type sedOptions struct {
 	scripts   []string
 	haveExprs bool
 	files     []string
+	lineLen   int // l wrap width
 }
 
 func parseSedArgs(sc plugins.ShellContext, args []string) (*sedOptions, error) {
-	o := &sedOptions{}
+	o := &sedOptions{lineLen: 70}
+	setLineLen := func(val string) error {
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid line length: %s", val)
+		}
+		o.lineLen = n
+		return nil
+	}
 	addScriptFile := func(name string) error {
 		data, err := afero.ReadFile(sc.FS, sc.ResolvePath(name))
 		if err != nil {
@@ -71,6 +82,13 @@ func parseSedArgs(sc plugins.ShellContext, args []string) (*sedOptions, error) {
 				o.separate = true
 			case "in-place":
 				o.inPlace, o.suffix = true, val
+			case "line-length":
+				if !hasVal {
+					return nil, fmt.Errorf("option '--%s' requires an argument", name)
+				}
+				if err := setLineLen(val); err != nil {
+					return nil, err
+				}
 			case "expression", "file":
 				if !hasVal {
 					if i+1 >= len(args) {
@@ -104,7 +122,7 @@ func parseSedArgs(sc plugins.ShellContext, args []string) (*sedOptions, error) {
 			case 'i':
 				o.inPlace, o.suffix = true, a[j+1:]
 				j = len(a)
-			case 'e', 'f':
+			case 'e', 'f', 'l':
 				val := a[j+1:]
 				if val == "" {
 					if i+1 >= len(args) {
@@ -113,11 +131,16 @@ func parseSedArgs(sc plugins.ShellContext, args []string) (*sedOptions, error) {
 					i++
 					val = args[i]
 				}
-				if c == 'f' {
+				switch c {
+				case 'f':
 					if err := addScriptFile(val); err != nil {
 						return nil, err
 					}
-				} else {
+				case 'l':
+					if err := setLineLen(val); err != nil {
+						return nil, err
+					}
+				default:
 					o.scripts, o.haveExprs = append(o.scripts, val), true
 				}
 				j = len(a)
@@ -154,6 +177,11 @@ func runSed(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("sed: %w", err)
 	}
+	prog := &sedProgram{sc: sc, cmds: cmds, quiet: o.quiet, lineLen: o.lineLen, stderr: hc.Stderr}
+	defer prog.close()
+	if err := prog.openWriteFiles(); err != nil {
+		return fmt.Errorf("sed: %w", err)
+	}
 
 	missing := false
 	openFile := func(name string) io.Reader {
@@ -183,7 +211,7 @@ func runSed(ctx context.Context, args []string) error {
 				continue
 			}
 			var buf bytes.Buffer
-			e := newSedExec(ctx, sc, cmds, o.quiet, &buf, []io.Reader{r})
+			e := newSedExec(ctx, prog, &buf, []io.Reader{r})
 			status, err = e.run()
 			r.(io.Closer).Close()
 			if err != nil {
@@ -209,13 +237,13 @@ func runSed(ctx context.Context, args []string) error {
 		out := bufio.NewWriter(hc.Stdout)
 		if o.separate {
 			for _, r := range readers {
-				e := newSedExec(ctx, sc, cmds, o.quiet, out, []io.Reader{r})
+				e := newSedExec(ctx, prog, out, []io.Reader{r})
 				if status, err = e.run(); err != nil || e.quit {
 					break
 				}
 			}
 		} else {
-			status, err = newSedExec(ctx, sc, cmds, o.quiet, out, readers).run()
+			status, err = newSedExec(ctx, prog, out, readers).run()
 		}
 		for _, r := range readers {
 			if c, ok := r.(io.Closer); ok && r != hc.Stdin {
@@ -267,13 +295,96 @@ func sedWriteInPlace(fs afero.Fs, path, suffix string, data []byte) error {
 	return afero.WriteFile(fs, path, data, info.Mode().Perm())
 }
 
+// sedProgram is the compiled script and what it shares across inputs (with
+// -s or -i each file gets its own sedExec): options, and the files that w and
+// R keep open for the whole run.
+type sedProgram struct {
+	sc      plugins.ShellContext
+	cmds    []*sedCmd
+	quiet   bool
+	lineLen int
+	stderr  io.Writer
+
+	wfiles map[string]afero.File    // w, W and s///w targets
+	rfiles map[string]*bufio.Reader // R sources, read a line at a time
+	opened []io.Closer
+}
+
+// openWriteFiles creates (truncating) every file a w, W or s///w names before
+// any input is read, as GNU sed does, even if the command never runs.
+func (p *sedProgram) openWriteFiles() error {
+	p.wfiles = make(map[string]afero.File)
+	for _, c := range p.cmds {
+		name := ""
+		switch {
+		case c.name == 'w' || c.name == 'W':
+			name = c.text
+		case c.sub != nil:
+			name = c.sub.wfile
+		}
+		if name == "" || name == "/dev/stdout" || name == "/dev/stderr" || p.wfiles[name] != nil {
+			continue
+		}
+		f, err := createFile(p.sc.FS, p.sc.ResolvePath(name))
+		if err != nil {
+			return fmt.Errorf("couldn't open file %s: %s", name, sedErrText(err))
+		}
+		p.wfiles[name] = f
+		p.opened = append(p.opened, f)
+	}
+	return nil
+}
+
+func (p *sedProgram) close() {
+	for _, c := range p.opened {
+		c.Close()
+	}
+}
+
+// write appends s and a newline to a w file; /dev/stdout is the current
+// output (the file being rewritten, under -i).
+func (p *sedProgram) write(name, s string, out io.Writer) {
+	var w io.Writer
+	switch name {
+	case "/dev/stdout":
+		w = out
+	case "/dev/stderr":
+		w = p.stderr
+	default:
+		w = p.wfiles[name]
+	}
+	io.WriteString(w, s+"\n")
+}
+
+// readLine returns the next line of an R file, or false once it is exhausted
+// or cannot be read.
+func (p *sedProgram) readLine(name string) (string, bool) {
+	if p.rfiles == nil {
+		p.rfiles = make(map[string]*bufio.Reader)
+	}
+	r, ok := p.rfiles[name]
+	if !ok {
+		if f, err := p.sc.FS.Open(p.sc.ResolvePath(name)); err == nil {
+			r = bufio.NewReader(f)
+			p.opened = append(p.opened, f)
+		}
+		p.rfiles[name] = r
+	}
+	if r == nil {
+		return "", false
+	}
+	line, err := r.ReadString('\n')
+	if line == "" && err != nil {
+		return "", false
+	}
+	return strings.TrimSuffix(line, "\n"), true
+}
+
 // sedExec runs a compiled script over one input stream.
 type sedExec struct {
-	ctx   context.Context
-	sc    plugins.ShellContext
-	cmds  []*sedCmd
-	quiet bool
-	out   io.Writer
+	*sedProgram
+	ctx context.Context
+	out io.Writer
 
 	in      *sedInput
 	lineNum int
@@ -285,11 +396,11 @@ type sedExec struct {
 	quit          bool
 }
 
-func newSedExec(ctx context.Context, sc plugins.ShellContext, cmds []*sedCmd, quiet bool, out io.Writer, readers []io.Reader) *sedExec {
-	for _, c := range cmds { // range state must not leak between files with -s/-i
+func newSedExec(ctx context.Context, prog *sedProgram, out io.Writer, readers []io.Reader) *sedExec {
+	for _, c := range prog.cmds { // range state must not leak between files with -s/-i
 		c.inRange = false
 	}
-	return &sedExec{ctx: ctx, sc: sc, cmds: cmds, quiet: quiet, out: out, in: newSedInput(ctx, readers)}
+	return &sedExec{sedProgram: prog, ctx: ctx, out: out, in: newSedInput(ctx, readers)}
 }
 
 // sedInput yields lines across readers with one line of lookahead, so "$"
@@ -409,6 +520,21 @@ func (e *sedExec) cycle(newline *bool) (int, error) {
 				}
 				e.appendQueue = append(e.appendQueue, s)
 			}
+		case 'R':
+			if line, ok := e.readLine(c.text); ok {
+				e.appendQueue = append(e.appendQueue, line+"\n")
+			}
+		case 'w':
+			e.write(c.text, e.pattern, e.out)
+		case 'W':
+			first, _, _ := strings.Cut(e.pattern, "\n")
+			e.write(c.text, first, e.out)
+		case 'l':
+			n := c.lineLen
+			if n < 0 {
+				n = e.lineLen
+			}
+			io.WriteString(e.out, sedList(e.pattern, n))
 		case 'd':
 			e.flushAppends()
 			return 0, nil
@@ -495,6 +621,9 @@ func (e *sedExec) cycle(newline *bool) (int, error) {
 				e.substituted = true
 				if c.sub.print {
 					e.print(e.pattern, true)
+				}
+				if c.sub.wfile != "" {
+					e.write(c.sub.wfile, e.pattern, e.out)
 				}
 			}
 		case 'y':
@@ -680,4 +809,51 @@ func expandSedReplacement(b *strings.Builder, parts []sedReplPart, src string, m
 			write(p.literal)
 		}
 	}
+}
+
+// sedList renders s for the l command: C escapes for \\ and control
+// characters, octal for other unprintable bytes, lines wrapped with a trailing
+// backslash so none is longer than width (0 or 1 = no wrapping), and a final $.
+func sedList(s string, width int) string {
+	var b strings.Builder
+	col := 0
+	emit := func(piece string) {
+		n := utf8.RuneCountInString(piece)
+		if width > 1 && col+n > width-1 {
+			b.WriteString("\\\n")
+			col = 0
+		}
+		b.WriteString(piece)
+		col += n
+	}
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == '\\':
+			emit(`\\`)
+		case r == '\a':
+			emit(`\a`)
+		case r == '\b':
+			emit(`\b`)
+		case r == '\f':
+			emit(`\f`)
+		case r == '\n':
+			emit(`\n`)
+		case r == '\r':
+			emit(`\r`)
+		case r == '\t':
+			emit(`\t`)
+		case r == '\v':
+			emit(`\v`)
+		case r == utf8.RuneError && size <= 1, !unicode.IsPrint(r):
+			for _, c := range []byte(s[i : i+size]) {
+				emit(fmt.Sprintf("\\%03o", c))
+			}
+		default:
+			emit(s[i : i+size])
+		}
+		i += size
+	}
+	b.WriteString("$\n")
+	return b.String()
 }

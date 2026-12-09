@@ -73,12 +73,24 @@ func TestSed(t *testing.T) {
 		{"unknown command", `sed k 2>&1; echo rc=$?`, "memsh: sed: -e expression #1, char 1: unknown command: `k'\nrc=1\n"},
 		{"Q with status", `seq 3 | sed 2Q5; echo rc=$?`, "1\nrc=5\n"},
 		{"q prints line", `seq 3 | sed 2q`, "1\n2\n"},
+		{"w file", `seq 3 | sed -n '/2/w /out' && cat /out`, "2\n"},
+		{"w truncates even unused", `echo old > /out; seq 2 | sed '/x/w /out'; cat /out`, "1\n2\n"},
+		{"W first line", `printf 'a\nb\n' | sed -n 'N;W /out' && cat /out`, "a\n"},
+		{"s w flag", `printf 'x\ny\n' | sed -n 's/y/Y/w /out' && cat /out`, "Y\n"},
+		{"w /dev/stdout", `echo a | sed 'w /dev/stdout'`, "a\na\n"},
+		{"R one line each", `seq 3 | sed 'R /h'`, "1\nh1\n2\nh2\n3\n"},
+		{"l escapes", `printf 'a\tb\\\001\n' | sed -n l`, "a\\tb\\\\\\001$\n"},
+		{"l wraps", `echo abcdefghij | sed -n 'l 5'`, "abcd\\\nefgh\\\nij$\n"},
+		{"-l sets width", `echo abcdef | sed -l 4 -n l`, "abc\\\ndef$\n"},
+		{"l 0 no wrap", `echo abcdefghij | sed -n 'l 0'`, "abcdefghij$\n"},
+		{"e unsupported", `echo a | sed 'e date' 2>&1; echo rc=$?`, "memsh: sed: -e expression #1, char 1: the `e' command is not supported\nrc=1\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := afero.NewMemMapFs()
 			_ = afero.WriteFile(fs, "/f", []byte("file\n"), 0o644)
 			_ = afero.WriteFile(fs, "/g", []byte("g1\n"), 0o644)
+			_ = afero.WriteFile(fs, "/h", []byte("h1\nh2\n"), 0o644)
 			var buf strings.Builder
 			s := NewTestShell(t, &buf, shell.WithFS(fs))
 			defer s.Close()
