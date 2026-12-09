@@ -242,7 +242,7 @@ func runInteractive(ctx context.Context, sh *shell.Shell, limits session.Limits,
 				if errors.Is(err, shell.ErrExit) {
 					break
 				}
-				fmt.Fprintf(os.Stderr, "memsh: %v\n", err)
+				shell.ReportRunError(os.Stderr, err)
 			}
 			continue
 		}
@@ -259,7 +259,7 @@ func runInteractive(ctx context.Context, sh *shell.Shell, limits session.Limits,
 			if errors.Is(err, shell.ErrExit) {
 				break
 			}
-			fmt.Fprintf(os.Stderr, "memsh: %v\n", err)
+			shell.ReportRunError(os.Stderr, err)
 		}
 	}
 
@@ -358,7 +358,7 @@ func runPiped(ctx context.Context, sh *shell.Shell, r io.Reader, limits session.
 				if errors.Is(runErr, shell.ErrExit) {
 					return nil
 				}
-				fmt.Fprintf(os.Stderr, "memsh: %v\n", runErr)
+				shell.ReportRunError(os.Stderr, runErr)
 			}
 		}
 		if err == io.EOF {

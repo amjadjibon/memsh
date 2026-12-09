@@ -4,6 +4,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/amjadjibon/memsh/pkg/shell"
+	"mvdan.cc/sh/v3/interp"
 )
 
 // bashInput is the typed input for the "bash" tool.
@@ -76,6 +78,9 @@ func NewServer(sh *shell.Shell, buf OutputBuffer, timeout time.Duration) *mcp.Se
 			if runErr != nil && !errors.Is(runErr, shell.ErrExit) {
 				if errors.Is(runErr, context.DeadlineExceeded) {
 					text += "\nerror: timeout after " + timeout.String()
+				} else if code := new(interp.ExitStatus); errors.As(runErr, code) {
+					// The failing command already wrote its message to output.
+					text += fmt.Sprintf("\nexit status: %d", *code)
 				} else {
 					text += "\nerror: " + runErr.Error()
 				}

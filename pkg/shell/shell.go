@@ -255,7 +255,74 @@ func (s *Shell) Close() error {
 	return nil
 }
 
+// Exit statuses bash uses for a command that cannot be run.
+const (
+	exitCommandFailed   = 1
+	exitCommandNotFound = 127
+)
+
+// errCommandNotFound marks a command name that resolves to nothing, so it
+// gets bash's 127 status instead of the generic failure status.
+var errCommandNotFound = errors.New("command not found")
+
 func (s *Shell) execHandler(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
+	run := s.dispatch(next)
+	return func(ctx context.Context, args []string) error {
+		return commandStatus(ctx, run(ctx, args))
+	}
+}
+
+// commandStatus turns a command's error into the exit status bash would give
+// it, printing the message to the command's stderr. Returning any other error
+// to mvdan.cc/sh aborts the whole script, which would break "||", "if" and
+// "$?". Exit requests, explicit statuses and cancellation pass through
+// unchanged so they still stop the run.
+func commandStatus(ctx context.Context, err error) error {
+	if err == nil || errors.Is(err, ErrExit) || ctx.Err() != nil {
+		return err
+	}
+	if errors.As(err, new(interp.ExitStatus)) {
+		return err
+	}
+	fmt.Fprintf(interp.HandlerCtx(ctx).Stderr, "memsh: %v\n", err)
+	status := interp.ExitStatus(exitCommandFailed)
+	if errors.Is(err, errCommandNotFound) {
+		status = exitCommandNotFound
+	}
+	return &CommandError{Err: err, Status: status}
+}
+
+// ReportRunError prints an error returned by [Shell.Run] to w, prefixed with
+// "memsh: ". Errors that carry an exit status are skipped: the failing command
+// already printed its message, and bash does not report a bare non-zero status.
+func ReportRunError(w io.Writer, err error) {
+	if err == nil {
+		return
+	}
+	if errors.As(err, new(interp.ExitStatus)) {
+		return
+	}
+	fmt.Fprintf(w, "memsh: %v\n", err)
+}
+
+// CommandError is a failed command whose message has already been printed to
+// its stderr. It carries an [interp.ExitStatus], so the script keeps running
+// and [Shell.Run] returns it when it was the last command, with the original
+// message still available through Error and Unwrap.
+type CommandError struct {
+	Err    error
+	Status interp.ExitStatus
+}
+
+func (e *CommandError) Error() string { return e.Err.Error() }
+
+// Unwrap exposes both the command's error and its exit status to errors.Is
+// and errors.As.
+func (e *CommandError) Unwrap() []error { return []error{e.Err, e.Status} }
+
+// dispatch resolves args[0] to a native builtin, a WASM plugin or (when
+// allowed) a host command, and runs it with the shell context attached.
+func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	return func(ctx context.Context, args []string) error {
 		if len(args) == 0 {
 			return nil
@@ -314,17 +381,20 @@ func (s *Shell) execHandler(next interp.ExecHandlerFunc) interp.ExecHandlerFunc 
 		}
 		if isGatedInterpreter(args[0]) {
 			return fmt.Errorf("%s: disabled by default because it can reach the host OS; "+
-				"enable with --unsafe-interpreters (memsh) or WithUnsafeInterpreters(true) (library)", args[0])
+				"enable with --unsafe-interpreters (memsh) or WithUnsafeInterpreters(true) (library): %w", args[0], errCommandNotFound)
 		}
-		return fmt.Errorf("%s: command not found", args[0])
+		return fmt.Errorf("%s: %w", args[0], errCommandNotFound)
 	}
 }
 
+// execArgs runs args as a command from inside a plugin (xargs, time, watch,
+// ...). It returns the command's raw error rather than an exit status so the
+// calling plugin decides how to report it.
 func (s *Shell) execArgs(ctx context.Context, args []string) error {
 	notFound := func(_ context.Context, args []string) error {
-		return fmt.Errorf("%s: command not found", args[0])
+		return fmt.Errorf("%s: %w", args[0], errCommandNotFound)
 	}
-	return s.execHandler(notFound)(ctx, args)
+	return s.dispatch(notFound)(ctx, args)
 }
 
 func (s *Shell) changeDir(dir string) error {

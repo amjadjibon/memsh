@@ -92,7 +92,7 @@ func RunInteractive(ctx context.Context, sh *shell.Shell) error {
 				if errors.Is(err, shell.ErrExit) {
 					break
 				}
-				fmt.Fprintf(os.Stderr, "memsh: %v\n", err)
+				shell.ReportRunError(os.Stderr, err)
 			}
 			continue
 		}
@@ -109,7 +109,7 @@ func RunInteractive(ctx context.Context, sh *shell.Shell) error {
 			if errors.Is(err, shell.ErrExit) {
 				break
 			}
-			fmt.Fprintf(os.Stderr, "memsh: %v\n", err)
+			shell.ReportRunError(os.Stderr, err)
 		}
 	}
 
@@ -142,7 +142,7 @@ func RunPiped(ctx context.Context, sh *shell.Shell, r io.Reader) error {
 				if errors.Is(runErr, shell.ErrExit) {
 					return nil
 				}
-				fmt.Fprintf(os.Stderr, "memsh: %v\n", runErr)
+				shell.ReportRunError(os.Stderr, runErr)
 			}
 		}
 		if err == io.EOF {
