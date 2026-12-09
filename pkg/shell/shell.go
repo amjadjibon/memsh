@@ -428,7 +428,7 @@ func (s *Shell) sourceFile(ctx context.Context, path string) error {
 	if strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://") {
 		data, err = sourceURL(ctx, path, s.networkDialer)
 	} else {
-		data, err = afero.ReadFile(s.fs, s.resolvePath(path))
+		data, err = afero.ReadFile(s.fs, s.handlerPath(ctx, path))
 	}
 	if err != nil {
 		return fmt.Errorf("source: %s: %w", path, err)
@@ -595,12 +595,7 @@ func (s *Shell) virtualDir(dir string) string {
 }
 
 func (s *Shell) readDirHandler(ctx context.Context, path string) ([]fs.DirEntry, error) {
-	absPath := path
-	if !filepath.IsAbs(path) {
-		absPath = filepath.Join(s.cwd, path)
-	}
-
-	f, err := s.fs.Open(absPath)
+	f, err := s.fs.Open(s.handlerPath(ctx, path))
 	if err != nil {
 		return nil, err
 	}
@@ -618,21 +613,12 @@ func (s *Shell) readDirHandler(ctx context.Context, path string) ([]fs.DirEntry,
 	return entries, nil
 }
 
-func (s *Shell) statHandler(_ context.Context, name string, _ bool) (fs.FileInfo, error) {
-	absPath := name
-	if !filepath.IsAbs(name) {
-		absPath = filepath.Join(s.cwd, name)
-	}
-	return s.fs.Stat(absPath)
+func (s *Shell) statHandler(ctx context.Context, name string, _ bool) (fs.FileInfo, error) {
+	return s.fs.Stat(s.handlerPath(ctx, name))
 }
 
-func (s *Shell) accessHandler(_ context.Context, path string, mode interp.AccessMode) error {
-	absPath := path
-	if !filepath.IsAbs(path) {
-		absPath = filepath.Join(s.cwd, path)
-	}
-
-	info, err := s.fs.Stat(absPath)
+func (s *Shell) accessHandler(ctx context.Context, path string, mode interp.AccessMode) error {
+	info, err := s.fs.Stat(s.handlerPath(ctx, path))
 	if err != nil {
 		return err
 	}

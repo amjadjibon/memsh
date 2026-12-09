@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"mvdan.cc/sh/v3/interp"
 )
 
 // openHandler intercepts file opens (like redirects) to route them to MemMapFs.
@@ -25,9 +27,27 @@ func (s *Shell) openHandler(ctx context.Context, path string, flag int, perm os.
 		return &urlReadCloser{bytes.NewReader(data)}, nil
 	}
 
-	absPath := s.resolvePath(path)
-	f, err := s.fs.OpenFile(absPath, flag, perm)
+	f, err := s.fs.OpenFile(s.handlerPath(ctx, path), flag, perm)
 	return f, err
+}
+
+// handlerPath turns a path the interpreter hands to a file handler into a
+// virtual absolute path. A relative path is resolved against the directory
+// of the command being run, not s.cwd, which only advances when Run returns
+// and so is stale after a cd earlier in the same script or in a subshell.
+func (s *Shell) handlerPath(ctx context.Context, path string) string {
+	if !filepath.IsAbs(path) {
+		return filepath.Join(s.virtualDir(interp.HandlerCtx(ctx).Dir), path)
+	}
+	// The interpreter builds absolute paths from its own directory, which is
+	// a host temp dir standing in for the virtual start directory when that
+	// does not exist on the host (see virtualDir).
+	if s.realCwd != s.startCwd && s.startCwd != "" {
+		if rel, ok := strings.CutPrefix(path, s.realCwd); ok && (rel == "" || rel[0] == '/') {
+			return filepath.Join(s.startCwd, rel)
+		}
+	}
+	return path
 }
 
 // urlReadCloser wraps a bytes.Reader as an io.ReadWriteCloser.
