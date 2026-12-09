@@ -66,8 +66,9 @@ func normalizeHost(host string) string {
 
 // reservedPrefixes are special-purpose ranges not covered by the netip
 // predicates below. Several route to internal infrastructure in practice:
-// CGNAT space (also used by cloud metadata services and tailnets), NAT64
-// prefixes that embed an IPv4 address, and 6to4.
+// CGNAT space (also used by cloud metadata services and tailnets), and IPv6
+// forms that embed an IPv4 address (IPv4-compatible, IPv4-translated, NAT64,
+// 6to4 and Teredo), which some hosts and gateways route to that address.
 var reservedPrefixes = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, p := range []string{
@@ -79,9 +80,12 @@ var reservedPrefixes = func() []netip.Prefix {
 		"198.51.100.0/24", // TEST-NET-2
 		"203.0.113.0/24",  // TEST-NET-3
 		"240.0.0.0/4",     // reserved, includes 255.255.255.255
+		"::/96",           // IPv4-compatible (deprecated), e.g. ::127.0.0.1
+		"::ffff:0:0:0/96", // IPv4-translated (SIIT), e.g. ::ffff:0:127.0.0.1
 		"64:ff9b::/96",    // NAT64 well-known prefix
 		"64:ff9b:1::/48",  // local-use NAT64
 		"100::/64",        // discard-only
+		"2001::/32",       // Teredo (embeds an IPv4 address)
 		"2001:db8::/32",   // documentation
 		"2002::/16",       // 6to4 (embeds an IPv4 address)
 		"fec0::/10",       // deprecated site-local

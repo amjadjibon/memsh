@@ -261,6 +261,10 @@ func TestIsPrivateOrReservedCoversSpecialRanges(t *testing.T) {
 		"64:ff9b::a9fe:a9fe", // NAT64 of 169.254.169.254
 		"2002:7f00:1::1",     // 6to4 of 127.0.0.1
 		"2001:db8::1",
+		"::7f00:1",            // IPv4-compatible 127.0.0.1
+		"::ffff:0:7f00:1",     // IPv4-translated 127.0.0.1
+		"::ffff:0:a9fe:a9fe",  // IPv4-translated 169.254.169.254
+		"2001:0:4136:e378::1", // Teredo
 	}
 	for _, s := range blocked {
 		if !isPrivateOrReserved(netip.MustParseAddr(s)) {
