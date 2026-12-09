@@ -292,7 +292,7 @@ func runXargs(ctx context.Context, args []string) error {
 	if o.argFile != "" {
 		f, err := sc.FS.Open(sc.ResolvePath(o.argFile))
 		if err != nil {
-			return fmt.Errorf("xargs: %s: %s", o.argFile, sedErrText(err))
+			return fmt.Errorf("xargs: %s: %s", o.argFile, fsErrText(err))
 		}
 		defer f.Close()
 		in = f

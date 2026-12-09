@@ -3,6 +3,7 @@ package native
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -326,4 +327,20 @@ func isLegacyCount(a string) bool {
 		}
 	}
 	return true
+}
+
+// fsErrText is the message GNU tools print for a file error: the C library's
+// wording for the common cases, without Go's "open /path:" prefix.
+func fsErrText(err error) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "No such file or directory"
+	case errors.Is(err, os.ErrPermission):
+		return "Permission denied"
+	}
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
 }

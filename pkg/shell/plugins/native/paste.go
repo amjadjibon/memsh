@@ -127,7 +127,7 @@ func (PastePlugin) Run(ctx context.Context, args []string) error {
 		}
 		fh, err := sc.FS.Open(sc.ResolvePath(f))
 		if err != nil {
-			fmt.Fprintf(hc.Stderr, "paste: %s: %s\n", f, sedErrText(err))
+			fmt.Fprintf(hc.Stderr, "paste: %s: %s\n", f, fsErrText(err))
 			return interp.ExitStatus(1)
 		}
 		defer fh.Close()

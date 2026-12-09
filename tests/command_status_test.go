@@ -18,9 +18,10 @@ func TestFailingCommandSetsStatusAndContinues(t *testing.T) {
 		script string
 		want   string
 	}{
-		{"or fallback", `ls /nope || echo fallback`, "ls: cannot access '/nope': open /nope: file does not exist\nfallback"},
+		{"or fallback", `ls /nope || echo fallback`, "ls: cannot access '/nope': No such file or directory\nfallback"},
 		{"if else", `if cat /nope 2>/dev/null; then echo y; else echo n; fi`, "n"},
 		{"status 1", `cat /nope 2>/dev/null; echo rc=$?`, "rc=1"},
+		{"ls goes on, status 2", `mkdir /d; ls /nope /d 2>/dev/null; echo rc=$?`, "rc=2"},
 		{"not found 127", `nosuchcmd; echo rc=$?`, "memsh: nosuchcmd: command not found\nrc=127"},
 		{"name added when missing", `echo '{' > /bad.json; jq . /bad.json 2>&1 | grep -c '^jq: '`, "1"},
 		{"name not doubled", "sed k 2>&1", "sed: -e expression #1, char 1: unknown command: `k'"},
@@ -48,14 +49,14 @@ func TestRunReturnsLastCommandError(t *testing.T) {
 	s := NewTestShell(t, &buf)
 	defer s.Close()
 
-	err := s.Run(context.Background(), `echo first; ls /nope`)
+	err := s.Run(context.Background(), `echo first; sed k`)
 	var code interp.ExitStatus
 	if !errors.As(err, &code) || code != 1 {
 		t.Fatalf("exit status = %d; want 1 (err %v)", code, err)
 	}
 	var cmdErr *shell.CommandError
-	if !errors.As(err, &cmdErr) || !strings.Contains(err.Error(), "ls: cannot access") {
-		t.Fatalf("err = %v, want CommandError with the ls message", err)
+	if !errors.As(err, &cmdErr) || !strings.Contains(err.Error(), "unknown command") {
+		t.Fatalf("err = %v, want CommandError with the sed message", err)
 	}
 	if got := buf.String(); !strings.Contains(got, "first\n") {
 		t.Fatalf("output = %q, want commands before the failure to run", got)

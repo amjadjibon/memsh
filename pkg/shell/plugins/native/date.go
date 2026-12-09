@@ -133,7 +133,7 @@ func runDate(ctx context.Context, args []string) error {
 	case haveRef:
 		info, err := sc.FS.Stat(sc.ResolvePath(refFile))
 		if err != nil {
-			fmt.Fprintf(hc.Stderr, "date: %s: %s\n", refFile, sedErrText(err))
+			fmt.Fprintf(hc.Stderr, "date: %s: %s\n", refFile, fsErrText(err))
 			return interp.ExitStatus(1)
 		}
 		t = info.ModTime().In(loc)

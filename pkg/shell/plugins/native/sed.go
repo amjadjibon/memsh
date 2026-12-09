@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"unicode"
@@ -196,7 +195,7 @@ func runSed(ctx context.Context, args []string) error {
 			}
 		}
 		if err != nil {
-			fmt.Fprintf(hc.Stderr, "sed: can't read %s: %s\n", name, sedErrText(err))
+			fmt.Fprintf(hc.Stderr, "sed: can't read %s: %s\n", name, fsErrText(err))
 			missing = true
 			return nil
 		}
@@ -266,13 +265,6 @@ func runSed(ctx context.Context, args []string) error {
 	return nil
 }
 
-func sedErrText(err error) string {
-	if errors.Is(err, os.ErrNotExist) {
-		return "No such file or directory"
-	}
-	return err.Error()
-}
-
 func sedWriteInPlace(fs afero.Fs, path, suffix string, data []byte) error {
 	info, err := fs.Stat(path)
 	if err != nil {
@@ -327,7 +319,7 @@ func (p *sedProgram) openWriteFiles() error {
 		}
 		f, err := createFile(p.sc.FS, p.sc.ResolvePath(name))
 		if err != nil {
-			return fmt.Errorf("couldn't open file %s: %s", name, sedErrText(err))
+			return fmt.Errorf("couldn't open file %s: %s", name, fsErrText(err))
 		}
 		p.wfiles[name] = f
 		p.opened = append(p.opened, f)

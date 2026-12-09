@@ -168,7 +168,7 @@ func runHeadTail(ctx context.Context, name string, sign byte, args []string, emi
 				}
 			}
 			if err != nil {
-				fmt.Fprintf(hc.Stderr, "%s: cannot open '%s' for reading: %s\n", name, f, sedErrText(err))
+				fmt.Fprintf(hc.Stderr, "%s: cannot open '%s' for reading: %s\n", name, f, fsErrText(err))
 				failed = true
 				continue
 			}

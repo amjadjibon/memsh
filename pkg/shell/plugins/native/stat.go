@@ -116,7 +116,7 @@ func runStat(ctx context.Context, args []string) error {
 	for _, target := range files {
 		info, err := sc.FS.Stat(sc.ResolvePath(target))
 		if err != nil {
-			fmt.Fprintf(hc.Stderr, "stat: cannot statx '%s': %s\n", target, sedErrText(err))
+			fmt.Fprintf(hc.Stderr, "stat: cannot statx '%s': %s\n", target, fsErrText(err))
 			failed = true
 			continue
 		}

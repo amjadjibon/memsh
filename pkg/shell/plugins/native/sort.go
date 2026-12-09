@@ -298,7 +298,7 @@ func runSort(ctx context.Context, args []string) error {
 		if name != "-" {
 			f, err := sc.FS.Open(sc.ResolvePath(name))
 			if err != nil {
-				fmt.Fprintf(hc.Stderr, "sort: cannot read: %s: %s\n", name, sedErrText(err))
+				fmt.Fprintf(hc.Stderr, "sort: cannot read: %s: %s\n", name, fsErrText(err))
 				return interp.ExitStatus(2)
 			}
 			defer f.Close()

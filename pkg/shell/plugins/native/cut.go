@@ -253,7 +253,7 @@ func runCut(ctx context.Context, args []string) error {
 		if name != "-" {
 			f, err := sc.FS.Open(sc.ResolvePath(name))
 			if err != nil {
-				fmt.Fprintf(hc.Stderr, "cut: %s: %s\n", name, sedErrText(err))
+				fmt.Fprintf(hc.Stderr, "cut: %s: %s\n", name, fsErrText(err))
 				failed = true
 				continue
 			}

@@ -70,7 +70,7 @@ func runLs(ctx context.Context, args []string) error {
 		absPath := sc.ResolvePath(target)
 		f, err := sc.FS.Open(absPath)
 		if err != nil {
-			return fmt.Errorf("ls: cannot access '%s': %w", target, err)
+			return fmt.Errorf("ls: cannot access '%s': %s", target, fsErrText(err))
 		}
 		defer f.Close()
 		info, err := f.Stat()
@@ -127,10 +127,17 @@ func runLs(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
+	// Like GNU ls, report each missing operand and go on to the rest,
+	// exiting 2 if any could not be listed.
+	failed := false
 	for _, target := range targets {
 		if err := listOne(target); err != nil {
-			return err
+			fmt.Fprintln(hc.Stderr, err)
+			failed = true
 		}
+	}
+	if failed {
+		return interp.ExitStatus(2)
 	}
 	return nil
 }
