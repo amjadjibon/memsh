@@ -89,3 +89,37 @@ func TestGrep(t *testing.T) {
 		}
 	})
 }
+
+// Output and exit status follow GNU grep: 0 selected, 1 none, 2 file error.
+func TestGrepStatusAndQuietModes(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{"-q prints nothing", `printf 'a\n' | grep -q a; echo rc=$?`, "rc=0"},
+		{"-q no match", `printf 'a\n' | grep -q z; echo rc=$?`, "rc=1"},
+		{"-v selects nothing", `printf 'a\n' | grep -v a; echo rc=$?`, "rc=1"},
+		{"-c prints zero", `printf 'x\n' | grep -c z; echo rc=$?`, "0\nrc=1"},
+		{"-c per file", `grep -c a /f /g`, "/f:1\n/g:0"},
+		{"-l single file", `grep -l a /f`, "/f"},
+		{"-l stdin", `printf 'a\n' | grep -l a`, "(standard input)"},
+		{"missing file", `grep a /nope; echo rc=$?`, "grep: /nope: No such file or directory\nrc=2"},
+		{"-s hides message", `grep -s a /nope; echo rc=$?`, "rc=2"},
+		{"-q match beats error", `grep -q a /f /nope 2>/dev/null; echo rc=$?`, "rc=0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := afero.NewMemMapFs()
+			_ = afero.WriteFile(fs, "/f", []byte("a\n"), 0o644)
+			_ = afero.WriteFile(fs, "/g", []byte("b\n"), 0o644)
+			var buf strings.Builder
+			s := NewTestShell(t, &buf, shell.WithFS(fs))
+			defer s.Close()
+			_ = s.Run(context.Background(), tt.script)
+			if got := strings.TrimSpace(buf.String()); got != tt.want {
+				t.Fatalf("output = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

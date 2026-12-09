@@ -20,7 +20,9 @@ type GrepPlugin struct{}
 
 func (GrepPlugin) Name() string        { return "grep" }
 func (GrepPlugin) Description() string { return "search file contents for patterns" }
-func (GrepPlugin) Usage() string       { return "grep [-i] [-n] [-v] [-r] <pattern> [file...]" }
+func (GrepPlugin) Usage() string {
+	return "grep [-i] [-n] [-v] [-r] [-c] [-l] [-w] [-o] [-q] [-s] <pattern> [file...]"
+}
 
 func (GrepPlugin) Run(ctx context.Context, args []string) error {
 	hc := interp.HandlerCtx(ctx)
@@ -28,6 +30,7 @@ func (GrepPlugin) Run(ctx context.Context, args []string) error {
 
 	caseInsensitive, showLineNums, invertMatch, recursive := false, false, false, false
 	countMode, listFiles, wholeWord, onlyMatch := false, false, false, false
+	quiet, noMessages := false, false
 	var pattern string
 	var files []string
 
@@ -71,7 +74,13 @@ func (GrepPlugin) Run(ctx context.Context, args []string) error {
 		case "--only-matching":
 			onlyMatch = true
 			continue
-		case "--extended-regexp", "--quiet", "--silent":
+		case "--quiet", "--silent":
+			quiet = true
+			continue
+		case "--no-messages":
+			noMessages = true
+			continue
+		case "--extended-regexp":
 			continue
 		}
 		unknown := ""
@@ -91,7 +100,11 @@ func (GrepPlugin) Run(ctx context.Context, args []string) error {
 				listFiles = true
 			case 'w':
 				wholeWord = true
-			case 'E', 'q', 's':
+			case 'q':
+				quiet = true
+			case 's':
+				noMessages = true
+			case 'E':
 			case 'o':
 				onlyMatch = true
 			default:
@@ -118,10 +131,20 @@ func (GrepPlugin) Run(ctx context.Context, args []string) error {
 	}
 
 	multiFile := len(files) > 1 || recursive
-	matched := false
+	matched, hadErr := false, false
+	out := hc.Stdout
+	if quiet {
+		out = io.Discard
+	}
+	fileErr := func(format string, a ...any) {
+		hadErr = true
+		if !noMessages {
+			fmt.Fprintf(hc.Stderr, format, a...)
+		}
+	}
 
 	if len(files) == 0 {
-		m, err := grepReader(hc.Stdin, hc.Stdout, "", re, invertMatch, showLineNums, countMode, listFiles, onlyMatch, multiFile)
+		m, err := grepReader(hc.Stdin, out, "(standard input)", re, invertMatch, showLineNums, countMode, listFiles, onlyMatch, false)
 		if err != nil {
 			return err
 		}
@@ -131,12 +154,12 @@ func (GrepPlugin) Run(ctx context.Context, args []string) error {
 			abs := sc.ResolvePath(f)
 			info, statErr := sc.FS.Stat(abs)
 			if statErr != nil {
-				fmt.Fprintf(hc.Stderr, "grep: %s: No such file or directory\n", f)
+				fileErr("grep: %s: No such file or directory\n", f)
 				continue
 			}
 			if info.IsDir() {
 				if !recursive {
-					fmt.Fprintf(hc.Stderr, "grep: %s: Is a directory\n", f)
+					fileErr("grep: %s: Is a directory\n", f)
 					continue
 				}
 				_ = afero.Walk(sc.FS, abs, func(path string, fi os.FileInfo, walkErr error) error {
@@ -148,11 +171,7 @@ func (GrepPlugin) Run(ctx context.Context, args []string) error {
 						return nil
 					}
 					defer r.Close()
-					label := ""
-					if multiFile {
-						label = path
-					}
-					m, _ := grepReader(r, hc.Stdout, label, re, invertMatch, showLineNums, countMode, listFiles, onlyMatch, multiFile)
+					m, _ := grepReader(r, out, path, re, invertMatch, showLineNums, countMode, listFiles, onlyMatch, multiFile)
 					if m {
 						matched = true
 					}
@@ -162,14 +181,10 @@ func (GrepPlugin) Run(ctx context.Context, args []string) error {
 			}
 			r, openErr := sc.FS.Open(abs)
 			if openErr != nil {
-				fmt.Fprintf(hc.Stderr, "grep: %s: %v\n", f, openErr)
+				fileErr("grep: %s: %v\n", f, openErr)
 				continue
 			}
-			label := ""
-			if multiFile {
-				label = f
-			}
-			m, grepErr := grepReader(r, hc.Stdout, label, re, invertMatch, showLineNums, countMode, listFiles, onlyMatch, multiFile)
+			m, grepErr := grepReader(r, out, f, re, invertMatch, showLineNums, countMode, listFiles, onlyMatch, multiFile)
 			r.Close()
 			if m {
 				matched = true
@@ -180,13 +195,22 @@ func (GrepPlugin) Run(ctx context.Context, args []string) error {
 		}
 	}
 
-	if !matched && !invertMatch {
+	// GNU grep: 0 if a line was selected, 1 if none, 2 on a file error
+	// unless -q already found a match.
+	switch {
+	case quiet && matched:
+		return nil
+	case hadErr:
+		return interp.ExitStatus(2)
+	case !matched:
 		return interp.ExitStatus(1)
 	}
 	return nil
 }
 
-func grepReader(r io.Reader, w io.Writer, label string, re *regexp.Regexp, invert, lineNums, countMode, listFiles, onlyMatch, multiFile bool) (bool, error) {
+// grepReader writes the selected lines of r to w. name labels output lines
+// when multiFile is set and is what -l prints.
+func grepReader(r io.Reader, w io.Writer, name string, re *regexp.Regexp, invert, lineNums, countMode, listFiles, onlyMatch, multiFile bool) (bool, error) {
 	sc := bufio.NewScanner(r)
 	lineNum := 0
 	matched := false
@@ -205,9 +229,7 @@ func grepReader(r io.Reader, w io.Writer, label string, re *regexp.Regexp, inver
 		matchCount++
 
 		if listFiles {
-			if label != "" {
-				fmt.Fprintln(w, label)
-			}
+			fmt.Fprintln(w, name)
 			return true, nil
 		}
 		if countMode {
@@ -215,8 +237,8 @@ func grepReader(r io.Reader, w io.Writer, label string, re *regexp.Regexp, inver
 		}
 
 		prefix := ""
-		if multiFile && label != "" {
-			prefix = label + ":"
+		if multiFile {
+			prefix = name + ":"
 		}
 		if onlyMatch {
 			locs := re.FindAllStringIndex(line, -1)
@@ -235,10 +257,10 @@ func grepReader(r io.Reader, w io.Writer, label string, re *regexp.Regexp, inver
 			fmt.Fprintf(w, "%s%s\n", prefix, line)
 		}
 	}
-	if countMode && matched {
+	if countMode && !listFiles {
 		prefix := ""
-		if multiFile && label != "" {
-			prefix = label + ":"
+		if multiFile {
+			prefix = name + ":"
 		}
 		fmt.Fprintf(w, "%s%d\n", prefix, matchCount)
 	}
