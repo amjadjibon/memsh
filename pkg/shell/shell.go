@@ -59,8 +59,11 @@ type Shell struct {
 	rt       wazero.Runtime
 	compiled map[string]wazero.CompiledModule
 
-	aliases     map[string]string
-	aliasMu     sync.Mutex // calls run concurrently under & and process substitution
+	aliases map[string]string
+	aliasMu sync.Mutex // calls run concurrently under & and process substitution
+
+	procMu      sync.Mutex
+	procSubsts  map[string]*procSubst // active process substitutions by path
 	sourceDepth int
 	realCwd     string
 	startCwd    string // virtual cwd the runner was started in (see virtualDir)
@@ -204,6 +207,7 @@ func New(opts ...Option) (*Shell, error) {
 		interp.StatHandler(s.statHandler),
 		interp.AccessHandler(s.accessHandler),
 		interp.CallHandler(s.callHandler),
+		interp.ProcSubstHandler(s.procSubstHandler),
 		interp.ExecHandlers(s.execHandler),
 		interp.Interactive(true), // enable alias expansion
 	)
@@ -443,8 +447,8 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		}
 
 		var vfs afero.Fs = s.fs
-		if fifos := s.procSubFIFOs(args); fifos != nil {
-			vfs = fifoFs{Fs: s.fs, fifos: fifos}
+		if substs := s.activeProcSubsts(args); substs != nil {
+			vfs = procSubstFs{Fs: s.fs, substs: substs}
 		}
 
 		ctx = plugins.WithShellContext(ctx, plugins.ShellContext{
