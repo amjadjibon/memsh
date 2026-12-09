@@ -187,26 +187,103 @@ func tailLines(r io.Reader, w io.Writer, n int64) error {
 	return nil
 }
 
-func expandTrSet(s string) []rune {
-	s = strings.ReplaceAll(s, "[:alpha:]", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
-	s = strings.ReplaceAll(s, "[:digit:]", "0123456789")
-	s = strings.ReplaceAll(s, "[:lower:]", "abcdefghijklmnopqrstuvwxyz")
-	s = strings.ReplaceAll(s, "[:upper:]", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-	s = strings.ReplaceAll(s, "[:space:]", " \t\n\r\f\v")
-	s = strings.ReplaceAll(s, "[:alnum:]", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
-	s = strings.ReplaceAll(s, "[:punct:]", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+// trClasses are the POSIX character classes tr accepts, in C locale order.
+var trClasses = map[string]func(rune) bool{
+	"alpha": func(r rune) bool { return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' },
+	"digit": func(r rune) bool { return r >= '0' && r <= '9' },
+	"lower": func(r rune) bool { return r >= 'a' && r <= 'z' },
+	"upper": func(r rune) bool { return r >= 'A' && r <= 'Z' },
+	"space": func(r rune) bool { return r == ' ' || r >= '\t' && r <= '\r' },
+	"blank": func(r rune) bool { return r == ' ' || r == '\t' },
+	"alnum": func(r rune) bool { return r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' },
+	"punct": func(r rune) bool {
+		return r > ' ' && r < 127 && !(r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z')
+	},
+	"cntrl":  func(r rune) bool { return r < ' ' || r == 127 },
+	"print":  func(r rune) bool { return r >= ' ' && r < 127 },
+	"graph":  func(r rune) bool { return r > ' ' && r < 127 },
+	"xdigit": func(r rune) bool { return r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F' },
+}
 
+// expandTrSet expands a tr SET: backslash escapes (\n \t \\ \NNN ...),
+// [:class:] names and ranges such as a-z, read left to right so a '-' coming
+// from a class or an escape is never taken as a range.
+func expandTrSet(s string) []rune {
+	type unit struct {
+		r       rune
+		class   []rune // set for [:class:]
+		escaped bool   // from a backslash escape, so never a range dash
+	}
+	var units []unit
 	runes := []rune(s)
-	var out []rune
 	for i := 0; i < len(runes); i++ {
-		if i+2 < len(runes) && runes[i+1] == '-' {
-			for c := runes[i]; c <= runes[i+2]; c++ {
+		c := runes[i]
+		if c == '[' && i+1 < len(runes) && runes[i+1] == ':' {
+			rest := string(runes[i+2:])
+			if name, _, ok := strings.Cut(rest, ":]"); ok {
+				if in, known := trClasses[name]; known {
+					var cls []rune
+					for r := rune(0); r < 128; r++ {
+						if in(r) {
+							cls = append(cls, r)
+						}
+					}
+					units = append(units, unit{class: cls})
+					i += 2 + len([]rune(name)) + 1 // past "[:name:]"
+					continue
+				}
+			}
+		}
+		if c == '\\' && i+1 < len(runes) {
+			i++
+			switch e := runes[i]; e {
+			case 'n':
+				c = '\n'
+			case 't':
+				c = '\t'
+			case 'r':
+				c = '\r'
+			case 'a':
+				c = '\a'
+			case 'b':
+				c = '\b'
+			case 'f':
+				c = '\f'
+			case 'v':
+				c = '\v'
+			default:
+				if e >= '0' && e <= '7' {
+					n := 0
+					j := i
+					for ; j < len(runes) && j < i+3 && runes[j] >= '0' && runes[j] <= '7'; j++ {
+						n = n*8 + int(runes[j]-'0')
+					}
+					c, i = rune(n), j-1
+				} else {
+					c = e // \\, \-, and any other character stand for themselves
+				}
+			}
+			units = append(units, unit{r: c, escaped: true})
+			continue
+		}
+		units = append(units, unit{r: c})
+	}
+
+	var out []rune
+	for i := 0; i < len(units); i++ {
+		u := units[i]
+		if u.class != nil {
+			out = append(out, u.class...)
+			continue
+		}
+		if i+2 < len(units) && units[i+1].class == nil && units[i+1].r == '-' && !units[i+1].escaped && units[i+2].class == nil && u.r <= units[i+2].r {
+			for c := u.r; c <= units[i+2].r; c++ {
 				out = append(out, c)
 			}
 			i += 2
-		} else {
-			out = append(out, runes[i])
+			continue
 		}
+		out = append(out, u.r)
 	}
 	return out
 }
