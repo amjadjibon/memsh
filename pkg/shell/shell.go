@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/amjadjibon/memsh/pkg/network"
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
@@ -286,6 +287,7 @@ func (s *Shell) callHandler(_ context.Context, args []string) ([]string, error) 
 const (
 	exitCommandFailed   = 1
 	exitCommandNotFound = 127
+	exitBrokenPipe      = 141
 )
 
 // errCommandNotFound marks a command name that resolves to nothing, so it
@@ -310,6 +312,11 @@ func commandStatus(ctx context.Context, err error) error {
 	}
 	if errors.As(err, new(interp.ExitStatus)) {
 		return err
+	}
+	if errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) {
+		// The reader went away, as in "cmd | head -1": a real process would
+		// die of SIGPIPE silently with status 128+13.
+		return interp.ExitStatus(exitBrokenPipe)
 	}
 	fmt.Fprintf(interp.HandlerCtx(ctx).Stderr, "memsh: %v\n", err)
 	status := interp.ExitStatus(exitCommandFailed)

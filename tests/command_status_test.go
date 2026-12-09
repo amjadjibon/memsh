@@ -72,3 +72,17 @@ func TestReportRunErrorSkipsReportedStatus(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A writer whose reader has gone away ends silently with SIGPIPE's status,
+// as a real process would, instead of printing "broken pipe".
+func TestBrokenPipeIsSilent(t *testing.T) {
+	var buf strings.Builder
+	s := NewTestShell(t, &buf)
+	defer s.Close()
+
+	script := `printf '%s\n' $(seq 50000) | sed k 2>/dev/null`
+	_ = s.Run(context.Background(), script)
+	if got := buf.String(); strings.Contains(got, "broken pipe") {
+		t.Fatalf("output = %q, want no broken pipe message", got)
+	}
+}
