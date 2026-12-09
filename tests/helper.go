@@ -2,7 +2,6 @@ package tests
 
 import (
 	"net/netip"
-	"os"
 	"strings"
 
 	"github.com/amjadjibon/memsh/pkg/network"
@@ -64,17 +63,6 @@ func NewTestShellWithBytes(t testingT, buf *strings.Builder, opts ...shell.Optio
 type testingT interface {
 	Helper()
 	Fatalf(format string, args ...any)
-}
-
-// RealTmpDir creates a temporary OS directory with cleanup
-func RealTmpDir(t testingT) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "shelltest-*")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	// Note: in real tests you'd register t.Cleanup
-	return dir
 }
 
 // WithLoopbackNetwork lets a test shell reach loopback test servers. The

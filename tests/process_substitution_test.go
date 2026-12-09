@@ -49,7 +49,7 @@ func TestProcessSubstitution(t *testing.T) {
 // created in the host's temp dir, and a host file is not reachable through a
 // FIFO-like name.
 func TestProcessSubstitutionStaysInMemory(t *testing.T) {
-	dir := RealTmpDir(t)
+	dir := t.TempDir()
 	host := filepath.Join(dir, "sh-interp-deadbeef")
 	if err := os.WriteFile(host, []byte("secret\n"), 0o600); err != nil {
 		t.Fatal(err)

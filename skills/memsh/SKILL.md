@@ -237,9 +237,9 @@ _ = s.Run(ctx, `jq -r .name /data.json`)
 _, err := fs.Stat("/output.txt")
 if err != nil { t.Error("file not created") }
 
-// Non-root cwd (mvdan.cc/sh requires a real OS path for cwd validation)
-dir := tests.RealTmpDir(t) // wraps os.MkdirTemp, cleaned up by t.Cleanup
-s := NewTestShell(t, &buf, shell.WithFS(fs), shell.WithCwd(dir))
+// Non-root cwd: any virtual path, nothing is created on the host
+_ = fs.MkdirAll("/work", 0o755)
+s := NewTestShell(t, &buf, shell.WithFS(fs), shell.WithCwd("/work"))
 ```
 
 Run tests:

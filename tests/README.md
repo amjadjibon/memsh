@@ -22,7 +22,6 @@ Python, Ruby and PHP tests skip unless the WASM runtime is installed
 | --- | --- |
 | `NewTestShell(t, &buf, opts...)` | Default shell; stdout and stderr both go to `buf` |
 | `NewInterpreterTestShell(t, &buf, opts...)` | Also registers `lua`, `go` and `sqlite3` (`WithUnsafeInterpreters(true)`) |
-| `RealTmpDir(t)` | Real OS temp dir, for `WithCwd` (which needs an existing host path) |
 | `WithLoopbackNetwork()` | Lets a test reach a local `httptest` server; the default network policy denies loopback and private ranges |
 
 ```go

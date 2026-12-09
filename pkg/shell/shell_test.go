@@ -42,7 +42,7 @@ func TestBuiltins(t *testing.T) {
 
 	tests := []struct {
 		name       string
-		cwdOpt     string            // if non-empty, pass WithCwd (must be a real OS path)
+		cwdOpt     string            // if non-empty, pass WithCwd
 		setup      func(fs afero.Fs) // optional FS pre-seeding
 		script     string
 		wantOut    string // substring that must appear in output
