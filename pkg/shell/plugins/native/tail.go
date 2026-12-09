@@ -73,6 +73,7 @@ func runTail(ctx context.Context, args []string) error {
 	}
 
 	readTail := func(r io.Reader) error {
+		r = &contextReader{ctx: ctx, r: r}
 		if byteMode {
 			data, err := io.ReadAll(r)
 			if err != nil {

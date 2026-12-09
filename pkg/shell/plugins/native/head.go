@@ -73,6 +73,7 @@ func runHead(ctx context.Context, args []string) error {
 	}
 
 	readHead := func(r io.Reader) error {
+		r = &contextReader{ctx: ctx, r: r}
 		if byteMode {
 			_, err := io.CopyN(hc.Stdout, r, int64(byteCount))
 			if err != nil && err != io.EOF {

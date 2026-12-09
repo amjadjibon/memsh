@@ -129,28 +129,50 @@ func readLines(ctx context.Context, hc interp.HandlerContext, sc plugins.ShellCo
 }
 
 func headLines(r io.Reader, w io.Writer, n int) error {
-	scanner := bufio.NewScanner(r)
-	for i := 0; i < n && scanner.Scan(); i++ {
-		fmt.Fprintln(w, scanner.Text())
+	reader := bufio.NewReader(r)
+	for i := 0; i < n; i++ {
+		line, err := reader.ReadString('\n')
+		if _, writeErr := io.WriteString(w, line); writeErr != nil {
+			return writeErr
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return scanner.Err()
+	return nil
 }
 
 func tailLines(r io.Reader, w io.Writer, n int) error {
-	scanner := bufio.NewScanner(r)
+	if n == 0 {
+		return nil
+	}
+	reader := bufio.NewReader(r)
 	var lines []string
-	for scanner.Scan() {
-		lines = append(lines, scanner.Text())
+	next := 0
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if line != "" {
+			if len(lines) < n {
+				lines = append(lines, line)
+			} else {
+				lines[next] = line
+				next = (next + 1) % n
+			}
+		}
+		if err == io.EOF {
+			break
+		}
 	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-	start := len(lines) - n
-	if start < 0 {
-		start = 0
-	}
-	for _, line := range lines[start:] {
-		fmt.Fprintln(w, line)
+	for i := range lines {
+		if _, err := io.WriteString(w, lines[(next+i)%len(lines)]); err != nil {
+			return err
+		}
 	}
 	return nil
 }

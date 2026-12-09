@@ -32,3 +32,35 @@ func TestHeadTailLegacyCount(t *testing.T) {
 		})
 	}
 }
+
+func TestHeadTailPreserveLineBytes(t *testing.T) {
+	longLine := strings.Repeat("x", 70*1024)
+	for _, tc := range []struct {
+		script, input, want string
+	}{
+		{"head -n1 /f", "first\r\nlast", "first\r\n"},
+		{"head -n2 /f", "first\nlast", "first\nlast"},
+		{"head -n1 /f", longLine + "\nlast", longLine + "\n"},
+		{"tail -n1 /f", "first\nlast", "last"},
+		{"tail -n2 /f", "first\nsecond\r\nlast", "second\r\nlast"},
+		{"tail -n2 /f", "first\n" + longLine + "\nlast", longLine + "\nlast"},
+		{"tail -n2 /f", "\n", "\n"},
+		{"tail -n0 /f", "first\nlast", ""},
+	} {
+		t.Run(tc.script, func(t *testing.T) {
+			fs := afero.NewMemMapFs()
+			if err := afero.WriteFile(fs, "/f", []byte(tc.input), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var buf strings.Builder
+			s := NewTestShell(t, &buf, shell.WithFS(fs))
+			if err := s.Run(t.Context(), tc.script); err != nil {
+				t.Fatal(err)
+			}
+			if got := buf.String(); got != tc.want {
+				t.Fatalf("got %q (%d bytes), want %q (%d bytes)",
+					got[:min(24, len(got))], len(got), tc.want[:min(24, len(tc.want))], len(tc.want))
+			}
+		})
+	}
+}
