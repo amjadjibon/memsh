@@ -561,16 +561,19 @@ func TestWithCwd(t *testing.T) {
 			t.Skip("symlinks unsupported:", err)
 		}
 		dir := filepath.Join(host, "link")
-		fs := afero.NewMemMapFs()
-		fs.MkdirAll(dir, 0o755)
+		// With the pwd plugin disabled, mvdan's own pwd runs instead.
+		for _, opts := range [][]shell.Option{nil, {shell.WithDisabledPlugins("pwd")}} {
+			fs := afero.NewMemMapFs()
+			fs.MkdirAll(dir, 0o755)
 
-		var buf bytes.Buffer
-		s := newTestShell(t, &buf, shell.WithFS(fs), shell.WithCwd(dir))
-		if err := s.Run(ctx, "pwd -P"); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got := strings.TrimSpace(buf.String()); got != dir {
-			t.Errorf("pwd -P = %q, want the virtual path %q", got, dir)
+			var buf bytes.Buffer
+			s := newTestShell(t, &buf, append(opts, shell.WithFS(fs), shell.WithCwd(dir))...)
+			if err := s.Run(ctx, "pwd -P"); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := strings.TrimSpace(buf.String()); got != dir {
+				t.Errorf("pwd -P (%d options) = %q, want the virtual path %q", len(opts), got, dir)
+			}
 		}
 	})
 }

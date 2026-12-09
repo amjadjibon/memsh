@@ -311,6 +311,9 @@ func (s *Shell) callHandler(_ context.Context, args []string) ([]string, error) 
 		return args, nil
 	default:
 		if _, ok := s.builtins[name]; !ok { // disabled by configuration
+			if name == "pwd" {
+				return logicalPwd(args), nil
+			}
 			return args, nil
 		}
 	}
@@ -323,6 +326,20 @@ func (s *Shell) callHandler(_ context.Context, args []string) ([]string, error) 
 	copy(rewritten, args)
 	rewritten[0] = pluginCallPrefix + name
 	return rewritten, nil
+}
+
+// logicalPwd turns pwd -P into pwd -L for mvdan's builtin, whose -P resolves
+// the path against the host filesystem. The virtual filesystem has no
+// symlinks, so the two print the same directory.
+func logicalPwd(args []string) []string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if a == "-P" {
+			a = "-L"
+		}
+		out[i] = a
+	}
+	return out
 }
 
 // printfVarRef is a name printf -v may assign: a variable or an array element
