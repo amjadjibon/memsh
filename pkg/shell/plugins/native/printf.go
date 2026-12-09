@@ -18,7 +18,7 @@ type PrintfPlugin struct{}
 
 func (PrintfPlugin) Name() string        { return "printf" }
 func (PrintfPlugin) Description() string { return "format and print data" }
-func (PrintfPlugin) Usage() string       { return "printf FORMAT [ARGUMENT...]" }
+func (PrintfPlugin) Usage() string       { return "printf [-v VAR] FORMAT [ARGUMENT...]" }
 
 // Run implements printf(1) as bash does: flags, width and precision (including
 // "*"), the d i o u x X e E f F g G s b c q conversions, and reuse of FORMAT
@@ -30,37 +30,54 @@ func (PrintfPlugin) Run(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
-	if len(args) == 0 {
-		fmt.Fprintln(hc.Stderr, "printf: usage: printf FORMAT [ARGUMENT...]")
-		return interp.ExitStatus(2)
+	if len(args) > 0 && args[0] == "-v" {
+		// The shell turns a valid "printf -v NAME ..." into an assignment
+		// before it gets here (plugins cannot set shell variables), so only
+		// the error cases remain.
+		if len(args) < 2 {
+			fmt.Fprintln(hc.Stderr, "printf: -v: option requires an argument")
+		} else if len(args) > 2 {
+			fmt.Fprintf(hc.Stderr, "printf: `%s': not a valid identifier\n", args[1])
+			return interp.ExitStatus(2)
+		}
+		args = nil
 	}
-	if args[0] == "-v" {
-		fmt.Fprintln(hc.Stderr, "printf: -v is not supported")
+	if len(args) == 0 {
+		fmt.Fprintln(hc.Stderr, "printf: usage: printf [-v var] format [arguments]")
 		return interp.ExitStatus(2)
 	}
 
-	p := &printfState{stderr: hc.Stderr}
+	out, status := Sprintf(hc.Stderr, args[0], args[1:])
+	if _, err := io.WriteString(hc.Stdout, out); err != nil {
+		return err
+	}
+	if status != 0 {
+		return interp.ExitStatus(status)
+	}
+	return nil
+}
+
+// Sprintf formats like printf(1): format is reused until every argument is
+// consumed. Problems are reported on stderr, and status is printf's exit
+// status (1 after an invalid number or a bad format).
+func Sprintf(stderr io.Writer, format string, args []string) (string, int) {
+	p := &printfState{stderr: stderr}
 	var out strings.Builder
-	format, rest := args[0], args[1:]
 	for {
-		used, err := p.format(&out, format, rest)
+		used, err := p.format(&out, format, args)
 		if err != nil {
-			io.WriteString(hc.Stdout, out.String())
-			fmt.Fprintf(hc.Stderr, "printf: %v\n", err)
-			return interp.ExitStatus(1)
+			fmt.Fprintf(stderr, "printf: %v\n", err)
+			return out.String(), 1
 		}
-		rest = rest[used:]
-		if used == 0 || len(rest) == 0 || p.stop {
+		args = args[used:]
+		if used == 0 || len(args) == 0 || p.stop {
 			break
 		}
 	}
-	if _, err := io.WriteString(hc.Stdout, out.String()); err != nil {
-		return err
-	}
 	if p.badNumber {
-		return interp.ExitStatus(1)
+		return out.String(), 1
 	}
-	return nil
+	return out.String(), 0
 }
 
 type printfState struct {

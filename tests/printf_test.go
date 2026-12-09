@@ -42,3 +42,36 @@ func TestPrintfFormats(t *testing.T) {
 		})
 	}
 }
+
+// printf -v assigns instead of printing, honouring local variables, as in
+// bash 5.
+func TestPrintfToVariable(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{"assigns", `printf -v x '%03d' 7; echo "[$x]"`, "[007]"},
+		{"reuses format", `printf -v x '%s,' a b c; echo "$x"`, "a,b,c,"},
+		{"keeps newlines", `printf -v x '%s\n' a b; echo "${#x}"`, "4"},
+		{"quotes kept", `printf -v x '%s' "it's \$(x) \\ \"d\""; echo "$x"`, `it's $(x) \ "d"`},
+		{"double dash", `printf -v x -- '%s' dash; echo "$x"`, "dash"},
+		{"array element", `printf -v 'a[2]' '%s' two; echo "${a[2]}"`, "two"},
+		{"local scope", `f() { local l; printf -v l '%s' in; echo "in=$l"; }; f; echo "out=[$l]"`, "in=in\nout=[]"},
+		{"no stdout", `printf -v x hi | wc -c`, "0"},
+		{"bad number", `printf -v x %d abc 2>&1; echo "rc=$? x=[$x]"`, "printf: abc: invalid number\nrc=1 x=[0]"},
+		{"invalid name", `printf -v 1a x 2>&1; echo rc=$?`, "printf: `1a': not a valid identifier\nrc=2"},
+		{"missing format", `printf -v x 2>&1; echo rc=$?`, "printf: usage: printf [-v var] format [arguments]\nrc=2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf strings.Builder
+			s := NewTestShell(t, &buf)
+			defer s.Close()
+			_ = s.Run(context.Background(), tt.script)
+			if got := strings.TrimSpace(buf.String()); got != tt.want {
+				t.Fatalf("output = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

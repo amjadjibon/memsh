@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/amjadjibon/memsh/pkg/network"
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
+	"github.com/amjadjibon/memsh/pkg/shell/plugins/native"
 	"github.com/spf13/afero"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
@@ -289,10 +291,52 @@ func (s *Shell) callHandler(_ context.Context, args []string) ([]string, error) 
 			return args, nil
 		}
 	}
+	if name == "printf" {
+		if assign, ok := printfToVar(args); ok {
+			return assign, nil
+		}
+	}
 	rewritten := make([]string, len(args))
 	copy(rewritten, args)
 	rewritten[0] = pluginCallPrefix + name
 	return rewritten, nil
+}
+
+// printfVarRef is a name printf -v may assign: a variable or an array element
+// with a plain subscript.
+var printfVarRef = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[[A-Za-z0-9_.:+-]+\])?$`)
+
+// printfToVar handles "printf -v NAME FORMAT [ARG...]". mvdan.cc/sh's printf
+// lacks -v and a plugin cannot set shell variables, so the output is formatted
+// here and the call becomes an eval of a plain assignment, which (as bash's
+// printf -v does) sets a local variable when one is in scope. Messages and
+// the exit status are replayed after the assignment.
+func printfToVar(args []string) ([]string, bool) {
+	if len(args) < 4 || args[1] != "-v" || !printfVarRef.MatchString(args[2]) {
+		return nil, false // the plugin reports the usage error
+	}
+	rest := args[3:]
+	if rest[0] == "--" {
+		rest = rest[1:]
+	}
+	if len(rest) == 0 {
+		return nil, false
+	}
+	var stderr strings.Builder
+	out, status := native.Sprintf(&stderr, rest[0], rest[1:])
+	// A shell variable cannot hold NUL bytes; bash drops them too.
+	script := args[2] + "=" + singleQuote(strings.ReplaceAll(out, "\x00", ""))
+	if stderr.Len() > 0 {
+		script += "; printf '%s' " + singleQuote(stderr.String()) + " >&2"
+	}
+	if status != 0 {
+		script += fmt.Sprintf("; (exit %d)", status)
+	}
+	return []string{"eval", script}, true
+}
+
+func singleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Exit statuses bash uses for a command that cannot be run.
