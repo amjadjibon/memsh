@@ -57,22 +57,52 @@ func TestPaste(t *testing.T) {
 	})
 }
 
-// TestPasteReportsReadErrors checks that a scanner failure (here a line over
-// bufio's 64 KiB token limit) is an error, not a silent early EOF.
-func TestPasteReportsReadErrors(t *testing.T) {
-	for _, script := range []string{"paste -s /big", "paste /big /small"} {
+// TestPasteLongLines checks that lines over bufio.Scanner's 64 KiB token
+// limit are pasted whole instead of failing or ending early.
+func TestPasteLongLines(t *testing.T) {
+	long := strings.Repeat("x", 70000)
+	for script, want := range map[string]string{
+		"paste -s /big":     long + "\n",
+		"paste /big /small": long + "\t1\n",
+	} {
 		t.Run(script, func(t *testing.T) {
 			fs := afero.NewMemMapFs()
-			_ = afero.WriteFile(fs, "/big", []byte(strings.Repeat("x", 70000)+"\n"), 0o644)
+			_ = afero.WriteFile(fs, "/big", []byte(long+"\n"), 0o644)
 			_ = afero.WriteFile(fs, "/small", []byte("1\n"), 0o644)
 			var buf strings.Builder
 			s := NewTestShell(t, &buf, shell.WithFS(fs))
-			err := s.Run(context.Background(), script)
-			if err == nil {
-				t.Fatal("expected an error")
+			if err := s.Run(context.Background(), script); err != nil {
+				t.Fatalf("Run: %v", err)
 			}
-			if !strings.Contains(buf.String(), "token too long") {
-				t.Fatalf("expected the scanner error on stderr, got %q", buf.String())
+			if buf.String() != want {
+				t.Fatalf("output has %d bytes, want %d", buf.Len(), len(want))
+			}
+		})
+	}
+}
+
+// Expected outputs are GNU paste's.
+func TestPasteOptions(t *testing.T) {
+	tests := []struct {
+		script string
+		want   string
+	}{
+		{`paste -sd, /a`, "1,2,3\n"},
+		{`paste -d,: /a /b /a`, "1,x:1\n2,y:2\n3,:3\n"},
+		{`paste - - < /a`, "1\t2\n3\t\n"},
+		{`paste -s -d '\0' /a`, "123\n"},
+		{`paste /a /nope 2>&1; echo rc=$?`, "paste: /nope: No such file or directory\nrc=1\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.script, func(t *testing.T) {
+			fs := afero.NewMemMapFs()
+			_ = afero.WriteFile(fs, "/a", []byte("1\n2\n3\n"), 0o644)
+			_ = afero.WriteFile(fs, "/b", []byte("x\ny\n"), 0o644)
+			var buf strings.Builder
+			s := NewTestShell(t, &buf, shell.WithFS(fs))
+			_ = s.Run(context.Background(), tt.script)
+			if got := buf.String(); got != tt.want {
+				t.Fatalf("output = %q, want %q", got, tt.want)
 			}
 		})
 	}
