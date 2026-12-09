@@ -70,7 +70,7 @@ func TestSed(t *testing.T) {
 		{"files concatenated", `sed -n '$p' /f /g`, "g1\n"},
 		{"separate files", `sed -s -n '$p' /f /g`, "file\ng1\n"},
 		{"missing file", `sed p /nope 2>&1; echo rc=$?`, "sed: can't read /nope: No such file or directory\nrc=2\n"},
-		{"unknown command", `sed k 2>&1; echo rc=$?`, "memsh: sed: -e expression #1, char 1: unknown command: `k'\nrc=1\n"},
+		{"unknown command", `sed k 2>&1; echo rc=$?`, "sed: -e expression #1, char 1: unknown command: `k'\nrc=1\n"},
 		{"Q with status", `seq 3 | sed 2Q5; echo rc=$?`, "1\nrc=5\n"},
 		{"q prints line", `seq 3 | sed 2q`, "1\n2\n"},
 		{"w file", `seq 3 | sed -n '/2/w /out' && cat /out`, "2\n"},
@@ -83,7 +83,7 @@ func TestSed(t *testing.T) {
 		{"l wraps", `echo abcdefghij | sed -n 'l 5'`, "abcd\\\nefgh\\\nij$\n"},
 		{"-l sets width", `echo abcdef | sed -l 4 -n l`, "abc\\\ndef$\n"},
 		{"l 0 no wrap", `echo abcdefghij | sed -n 'l 0'`, "abcdefghij$\n"},
-		{"e unsupported", `echo a | sed 'e date' 2>&1; echo rc=$?`, "memsh: sed: -e expression #1, char 1: the `e' command is not supported\nrc=1\n"},
+		{"e unsupported", `echo a | sed 'e date' 2>&1; echo rc=$?`, "sed: -e expression #1, char 1: the `e' command is not supported\nrc=1\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

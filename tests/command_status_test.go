@@ -18,10 +18,13 @@ func TestFailingCommandSetsStatusAndContinues(t *testing.T) {
 		script string
 		want   string
 	}{
-		{"or fallback", `ls /nope || echo fallback`, "memsh: ls: cannot access '/nope': open /nope: file does not exist\nfallback"},
+		{"or fallback", `ls /nope || echo fallback`, "ls: cannot access '/nope': open /nope: file does not exist\nfallback"},
 		{"if else", `if cat /nope 2>/dev/null; then echo y; else echo n; fi`, "n"},
 		{"status 1", `cat /nope 2>/dev/null; echo rc=$?`, "rc=1"},
 		{"not found 127", `nosuchcmd; echo rc=$?`, "memsh: nosuchcmd: command not found\nrc=127"},
+		{"name added when missing", `echo '{' > /bad.json; jq . /bad.json 2>&1 | grep -c '^jq: '`, "1"},
+		{"name not doubled", "sed k 2>&1", "sed: -e expression #1, char 1: unknown command: `k'"},
+		{"path command name", `/bin/nosuch 2>&1; echo rc=$?`, "memsh: /bin/nosuch: command not found\nrc=127"},
 		{"cd failure", `cd /nope 2>/dev/null; echo rc=$?`, "rc=1"},
 		{"set -e still stops", `set -e; cat /nope 2>/dev/null; echo unreachable`, ""},
 	}

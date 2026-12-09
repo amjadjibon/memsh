@@ -293,7 +293,7 @@ const (
 func (s *Shell) execHandler(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	run := s.dispatch(next)
 	return func(ctx context.Context, args []string) error {
-		return commandStatus(ctx, run(ctx, args))
+		return commandStatus(ctx, args, run(ctx, args))
 	}
 }
 
@@ -302,7 +302,11 @@ func (s *Shell) execHandler(next interp.ExecHandlerFunc) interp.ExecHandlerFunc 
 // to mvdan.cc/sh aborts the whole script, which would break "||", "if" and
 // "$?". Exit requests, explicit statuses and cancellation pass through
 // unchanged so they still stop the run.
-func commandStatus(ctx context.Context, err error) error {
+//
+// Messages follow GNU tools, "cmd: message", adding the command's name when
+// the plugin did not; a missing command reads as in bash, with the shell's
+// name: "memsh: cmd: command not found".
+func commandStatus(ctx context.Context, args []string, err error) error {
 	if err == nil || errors.Is(err, ErrExit) || ctx.Err() != nil {
 		return err
 	}
@@ -314,11 +318,14 @@ func commandStatus(ctx context.Context, err error) error {
 		// die of SIGPIPE silently with status 128+13.
 		return interp.ExitStatus(exitBrokenPipe)
 	}
-	fmt.Fprintf(interp.HandlerCtx(ctx).Stderr, "memsh: %v\n", err)
 	status := interp.ExitStatus(exitCommandFailed)
+	prefix := ""
 	if errors.Is(err, plugins.ErrCommandNotFound) {
-		status = exitCommandNotFound
+		status, prefix = exitCommandNotFound, "memsh: "
+	} else if name := commandName(args); name != "" && !hasCommandPrefix(err.Error(), name) {
+		prefix = name + ": "
 	}
+	fmt.Fprintf(interp.HandlerCtx(ctx).Stderr, "%s%v\n", prefix, err)
 	return &CommandError{Err: err, Status: status}
 }
 
@@ -672,4 +679,20 @@ func (s *Shell) accessHandler(ctx context.Context, path string, mode interp.Acce
 		return &os.PathError{Op: "access", Path: path, Err: fmt.Errorf("file is not readable")}
 	}
 	return nil
+}
+
+// commandName is the name a command reports errors under: args[0] without a
+// directory or the internal plugin-call prefix.
+func commandName(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return filepath.Base(strings.TrimPrefix(args[0], pluginCallPrefix))
+}
+
+// hasCommandPrefix reports whether msg already names the command, as in
+// "sed: ..." or "go run: ...".
+func hasCommandPrefix(msg, name string) bool {
+	rest, ok := strings.CutPrefix(msg, name)
+	return ok && (strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, " "))
 }

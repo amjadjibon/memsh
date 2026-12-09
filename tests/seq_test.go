@@ -22,8 +22,8 @@ func TestSeqOptions(t *testing.T) {
 		{`seq -f %03g 3`, "001\n002\n003\n"},
 		{`seq -1 1`, "-1\n0\n1\n"},
 		{`seq 5 1`, ""},
-		{`seq 1 0 3 2>&1; echo rc=$?`, "memsh: seq: invalid Zero increment value: '0'\nrc=1\n"},
-		{`seq x 2>&1; echo rc=$?`, "memsh: seq: invalid floating point argument: 'x'\nrc=1\n"},
+		{`seq 1 0 3 2>&1; echo rc=$?`, "seq: invalid Zero increment value: '0'\nrc=1\n"},
+		{`seq x 2>&1; echo rc=$?`, "seq: invalid floating point argument: 'x'\nrc=1\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.script, func(t *testing.T) {
