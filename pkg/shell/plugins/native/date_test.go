@@ -23,16 +23,14 @@ func TestDateDefaultFormat(t *testing.T) {
 	}
 }
 
-func TestDateAcceptsUtcFlagAndKnownFormatFlag(t *testing.T) {
-	// The recognized "+%F"-style flags are matched literally in runDate but
-	// are not valid Go time layout tokens, so today they round-trip as-is.
+func TestDateFormatsWithStrftime(t *testing.T) {
 	ctx := context.Background()
 	var buf strings.Builder
 	s := tests.NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
-	if err := s.Run(ctx, `date -u +%F`); err != nil {
+	if err := s.Run(ctx, `date -u -d @86400 +%F`); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := strings.TrimSpace(buf.String()); got != "%F" {
-		t.Fatalf("output = %q, want %%F", got)
+	if got := strings.TrimSpace(buf.String()); got != "1970-01-02" {
+		t.Fatalf("output = %q, want 1970-01-02", got)
 	}
 }
