@@ -27,9 +27,24 @@ func (s *Shell) openHandler(ctx context.Context, path string, flag int, perm os.
 		return &urlReadCloser{bytes.NewReader(data)}, nil
 	}
 
-	f, err := s.fs.OpenFile(s.handlerPath(ctx, path), flag, perm)
+	absPath := s.handlerPath(ctx, path)
+	if absPath == devNull {
+		return nullDevice{}, nil
+	}
+	f, err := s.fs.OpenFile(absPath, flag, perm)
 	return f, err
 }
+
+const devNull = "/dev/null"
+
+// nullDevice is /dev/null for redirects: reads hit EOF and writes are
+// discarded. Without it "> /dev/null" created a real file that kept the
+// output and counted against the session's byte quota.
+type nullDevice struct{}
+
+func (nullDevice) Read([]byte) (int, error)    { return 0, io.EOF }
+func (nullDevice) Write(p []byte) (int, error) { return len(p), nil }
+func (nullDevice) Close() error                { return nil }
 
 // handlerPath turns a path the interpreter hands to a file handler into a
 // virtual absolute path. A relative path is resolved against the directory
