@@ -2,7 +2,6 @@ package tests
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 
@@ -11,18 +10,13 @@ import (
 	"github.com/amjadjibon/memsh/pkg/shell"
 )
 
-// gitShell creates a test shell paired with a pre-seeded afero.MemMapFs.
-// realCwd must be a real OS path because mvdan.cc/sh validates it.
+// gitShell creates a test shell paired with a pre-seeded afero.MemMapFs,
+// working in a virtual directory.
 func gitShell(t *testing.T, buf *strings.Builder, fs afero.Fs) *shell.Shell {
 	t.Helper()
-	realCwd, err := os.MkdirTemp("", "memsh-git-*")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { os.RemoveAll(realCwd) })
 	return NewTestShell(t, buf,
 		shell.WithFS(fs),
-		shell.WithCwd(realCwd),
+		shell.WithCwd("/work"),
 	)
 }
 

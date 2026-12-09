@@ -11,9 +11,8 @@ import (
 	"github.com/amjadjibon/memsh/tests"
 )
 
-// "pwd" is a recognized builtin name in mvdan.cc/sh's runner, so a literal
-// leading "pwd" is always handled by its own implementation, never reaching
-// PwdPlugin.Run. Reach it dynamically via "xargs" instead.
+// A literal "pwd" is routed to PwdPlugin by the shell's call handler; xargs
+// reaches it through the exec handler instead.
 
 func TestPwdPluginViaXargs(t *testing.T) {
 	// mvdan.cc/sh's own "cd" builtin changes the interpreter's directory

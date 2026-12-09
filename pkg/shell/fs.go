@@ -67,15 +67,7 @@ func (nullDevice) Close() error                { return nil }
 // and so is stale after a cd earlier in the same script or in a subshell.
 func (s *Shell) handlerPath(ctx context.Context, path string) string {
 	if !filepath.IsAbs(path) {
-		return filepath.Join(s.virtualDir(interp.HandlerCtx(ctx).Dir), path)
-	}
-	// The interpreter builds absolute paths from its own directory, which is
-	// a host temp dir standing in for the virtual start directory when that
-	// does not exist on the host (see virtualDir).
-	if s.realCwd != s.startCwd && s.startCwd != "" {
-		if rel, ok := strings.CutPrefix(path, s.realCwd); ok && (rel == "" || rel[0] == '/') {
-			return filepath.Join(s.startCwd, rel)
-		}
+		return filepath.Join(s.commandDir(interp.HandlerCtx(ctx).Dir), path)
 	}
 	return path
 }

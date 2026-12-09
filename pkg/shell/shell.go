@@ -69,8 +69,6 @@ type Shell struct {
 	procMu      sync.Mutex
 	procSubsts  map[string]*procSubst // active process substitutions by path
 	sourceDepth int
-	realCwd     string
-	startCwd    string // virtual cwd the runner was started in (see virtualDir)
 
 	networkPolicy network.Policy
 	networkLimits network.Limits
@@ -165,7 +163,6 @@ func New(opts ...Option) (*Shell, error) {
 		aliases:       make(map[string]string),
 		wasmEnabled:   true,
 		inheritEnv:    true,
-		realCwd:       "/",
 		networkPolicy: network.DefaultPolicy(),
 		networkLimits: network.Limits{},
 		networkUsage:  network.Usage{},
@@ -188,24 +185,18 @@ func New(opts ...Option) (*Shell, error) {
 		})
 	}
 
-	s.startCwd = s.cwd
-	realCwd := s.cwd
-	if _, err := os.Stat(realCwd); err != nil {
-		tmp, err := os.MkdirTemp("", "memsh-cwd-*")
-		if err != nil {
-			return nil, fmt.Errorf("memsh: create temp cwd: %w", err)
-		}
-		s.realCwd = tmp
-	} else {
-		s.realCwd = realCwd
-	}
+	// The cwd is a virtual path: it need not, and must not be assumed to,
+	// exist on the host.
+	s.cwd = filepath.Join("/", s.cwd)
 
 	shellEnv := newShellEnviron(s.env, s.inheritEnv)
 
 	runner, err := interp.New(
 		interp.StdIO(s.stdin, s.stdout, s.stderr),
 		interp.Env(shellEnv),
-		interp.Dir(s.realCwd),
+		// mvdan.cc/sh checks Dir against the host filesystem, so start it
+		// at "/" and set the virtual cwd directly below.
+		interp.Dir("/"),
 		interp.OpenHandler(s.openHandler),
 		interp.ReadDirHandler2(s.readDirHandler),
 		interp.StatHandler(s.statHandler),
@@ -218,6 +209,9 @@ func New(opts ...Option) (*Shell, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Before the first Run, Runner.Dir is taken as the starting directory
+	// (and $PWD) without touching the host.
+	runner.Dir = s.cwd
 	s.runner = runner
 
 	if s.wasmEnabled {
@@ -255,8 +249,9 @@ func (s *Shell) Close() error {
 }
 
 // pluginBuiltins are mvdan.cc/sh builtins that memsh replaces with its own
-// more complete plugin of the same name.
-var pluginBuiltins = map[string]bool{"printf": true}
+// plugin of the same name: printf is more complete, and mvdan's pwd -P
+// resolves the path against the host filesystem.
+var pluginBuiltins = map[string]bool{"printf": true, "pwd": true}
 
 // pluginCallPrefix marks a call rewritten by callHandler. A shell word cannot
 // contain a NUL byte, so no script can name such a command itself.
@@ -427,7 +422,7 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		// earlier in the same script, or inside a subshell), not s.cwd, which
 		// only advances when Run returns.
 		hc := interp.HandlerCtx(ctx)
-		cwd := s.virtualDir(hc.Dir)
+		cwd := s.commandDir(hc.Dir)
 		resolve := func(p string) string {
 			if filepath.IsAbs(p) {
 				return p
@@ -679,20 +674,15 @@ func (s *Shell) Run(ctx context.Context, script string) error {
 		return err
 	}
 	err = s.runner.Run(ctx, file)
-	s.cwd = s.virtualDir(s.runner.Dir)
+	s.cwd = s.commandDir(s.runner.Dir)
 	return err
 }
 
-// virtualDir maps a runner directory to the virtual cwd. When the virtual
-// start directory does not exist on the host, the runner is started in a
-// host temp dir (mvdan.cc/sh requires a real one); that dir stands for the
-// virtual start directory and must never be reported or used as a path.
-func (s *Shell) virtualDir(dir string) string {
+// commandDir returns the directory a command runs in, given the runner's
+// (always virtual) directory from its handler context.
+func (s *Shell) commandDir(dir string) string {
 	if dir == "" {
 		return s.cwd
-	}
-	if dir == s.realCwd && s.startCwd != "" {
-		return s.startCwd
 	}
 	return dir
 }

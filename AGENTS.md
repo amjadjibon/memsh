@@ -194,7 +194,7 @@ out := strings.TrimSpace(buf.String())
 
 Pre-seed the filesystem with `afero.WriteFile(fs, "/path", []byte(...), 0644)`.
 
-`WithCwd` requires a real OS path (validated by `mvdan.cc/sh`). Use `tests.RealTmpDir(t)` (wraps `os.MkdirTemp`) if a non-root cwd is needed.
+`WithCwd` takes a virtual path; it is never checked against or created on the host (the runner starts at `/` and `Runner.Dir` is set to the virtual cwd before the first `Run`).
 
 ## HTTP server (`memsh serve`)
 

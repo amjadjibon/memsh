@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,17 +30,8 @@ func newTestShell(t *testing.T, buf *bytes.Buffer, opts ...shell.Option) *shell.
 	return s
 }
 
-// realTmpDir returns a temporary OS directory and registers cleanup.
-// It is needed because interp.Dir validates paths against the real OS.
-func realTmpDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "shelltest-*")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
-}
+// virtualCwd is a working directory that exists only in the virtual FS.
+const virtualCwd = "/memsh-virtual-only/project"
 
 // ──────────────────────────────────────────────
 // 1. Built-in commands
@@ -461,16 +453,14 @@ func TestWithFS(t *testing.T) {
 // ──────────────────────────────────────────────
 // 6. WithCwd sets initial directory
 //
-// interp.Dir validates the initial directory against the real OS filesystem.
-// Tests therefore use os.MkdirTemp for the cwd value while still routing
-// virtual file I/O through afero.
+// The cwd is a virtual path; nothing about it is checked on the host.
 // ──────────────────────────────────────────────
 
 func TestWithCwd(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("pwd reflects WithCwd using real temp dir", func(t *testing.T) {
-		dir := realTmpDir(t)
+	t.Run("pwd reflects WithCwd", func(t *testing.T) {
+		dir := virtualCwd
 
 		// Mirror the real dir path in the virtual FS so ls/touch work.
 		fs := afero.NewMemMapFs()
@@ -489,7 +479,7 @@ func TestWithCwd(t *testing.T) {
 	})
 
 	t.Run("ls without path uses WithCwd directory", func(t *testing.T) {
-		dir := realTmpDir(t)
+		dir := virtualCwd
 
 		fs := afero.NewMemMapFs()
 		fs.MkdirAll(dir, 0o755)
@@ -508,7 +498,7 @@ func TestWithCwd(t *testing.T) {
 	})
 
 	t.Run("touch creates file relative to WithCwd", func(t *testing.T) {
-		dir := realTmpDir(t)
+		dir := virtualCwd
 
 		fs := afero.NewMemMapFs()
 		fs.MkdirAll(dir, 0o755)
@@ -527,7 +517,7 @@ func TestWithCwd(t *testing.T) {
 	})
 
 	t.Run("cat with relative path resolves against WithCwd", func(t *testing.T) {
-		dir := realTmpDir(t)
+		dir := virtualCwd
 
 		fs := afero.NewMemMapFs()
 		fs.MkdirAll(dir, 0o755)
@@ -541,6 +531,46 @@ func TestWithCwd(t *testing.T) {
 		}
 		if !strings.Contains(buf.String(), "greetings") {
 			t.Errorf("output %q does not contain 'greetings'", buf.String())
+		}
+	})
+
+	t.Run("virtual cwd never touches or reveals the host", func(t *testing.T) {
+		before, _ := filepath.Glob(filepath.Join(os.TempDir(), "memsh-cwd-*"))
+		fs := afero.NewMemMapFs()
+		fs.MkdirAll(virtualCwd, 0o755)
+
+		var buf bytes.Buffer
+		s := newTestShell(t, &buf, shell.WithFS(fs), shell.WithCwd(virtualCwd))
+		script := `echo "$PWD"; pwd; pwd -P; cd ..; pwd; echo "$OLDPWD"`
+		if err := s.Run(ctx, script); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := virtualCwd + "\n" + virtualCwd + "\n" + virtualCwd + "\n" +
+			filepath.Dir(virtualCwd) + "\n" + virtualCwd + "\n"
+		if buf.String() != want {
+			t.Errorf("output = %q, want %q", buf.String(), want)
+		}
+		if after, _ := filepath.Glob(filepath.Join(os.TempDir(), "memsh-cwd-*")); len(after) > len(before) {
+			t.Errorf("host temp dirs created: %v", after)
+		}
+	})
+
+	t.Run("pwd -P does not resolve host symlinks", func(t *testing.T) {
+		host := t.TempDir()
+		if err := os.Symlink(host, filepath.Join(host, "link")); err != nil {
+			t.Skip("symlinks unsupported:", err)
+		}
+		dir := filepath.Join(host, "link")
+		fs := afero.NewMemMapFs()
+		fs.MkdirAll(dir, 0o755)
+
+		var buf bytes.Buffer
+		s := newTestShell(t, &buf, shell.WithFS(fs), shell.WithCwd(dir))
+		if err := s.Run(ctx, "pwd -P"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := strings.TrimSpace(buf.String()); got != dir {
+			t.Errorf("pwd -P = %q, want the virtual path %q", got, dir)
 		}
 	})
 }
