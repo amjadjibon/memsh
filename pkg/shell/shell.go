@@ -21,7 +21,6 @@ import (
 	"github.com/amjadjibon/memsh/pkg/shell/plugins/native"
 	"github.com/spf13/afero"
 	"github.com/tetratelabs/wazero"
-	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
@@ -56,8 +55,13 @@ type Shell struct {
 
 	pluginFilter map[string]struct{}
 
-	rt       wazero.Runtime
-	compiled map[string]wazero.CompiledModule
+	// WASM runtimes are created and modules compiled on first use (see
+	// runPlugin): rt for plugins the embedder trusts, sessionRt for ones
+	// found in the virtual FS. wasmMu guards all three.
+	wasmMu    sync.Mutex
+	rt        wazero.Runtime
+	sessionRt wazero.Runtime
+	compiled  map[string]wazero.CompiledModule
 
 	aliases map[string]string
 	aliasMu sync.Mutex // calls run concurrently under & and process substitution
@@ -220,26 +224,6 @@ func New(opts ...Option) (*Shell, error) {
 		if err := s.loadPlugins(); err != nil {
 			return nil, err
 		}
-
-		if len(s.plugins) > 0 {
-			initCtx := context.Background()
-			// CloseOnContextDone lets a request timeout terminate a running
-			// module (otherwise a guest busy loop never returns), and the
-			// page limit caps guest linear memory at wasmMaxMemoryPages*64KiB.
-			s.rt = wazero.NewRuntimeWithConfig(initCtx, wazero.NewRuntimeConfig().
-				WithCloseOnContextDone(true).
-				WithMemoryLimitPages(wasmMaxMemoryPages))
-			wasi_snapshot_preview1.MustInstantiate(initCtx, s.rt)
-
-			for name, wasm := range s.plugins {
-				cm, err := s.rt.CompileModule(initCtx, wasm.Bytes)
-				if err != nil {
-					_ = s.rt.Close(initCtx)
-					return nil, fmt.Errorf("plugin %s: compile: %w", name, err)
-				}
-				s.compiled[name] = cm
-			}
-		}
 	}
 
 	// Pre-seed aliases from WithAliases option by running alias commands.
@@ -259,10 +243,15 @@ func New(opts ...Option) (*Shell, error) {
 }
 
 func (s *Shell) Close() error {
-	if s.rt != nil {
-		return s.rt.Close(context.Background())
+	s.wasmMu.Lock()
+	defer s.wasmMu.Unlock()
+	var errs []error
+	for _, rt := range []wazero.Runtime{s.rt, s.sessionRt} {
+		if rt != nil {
+			errs = append(errs, rt.Close(context.Background()))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // pluginBuiltins are mvdan.cc/sh builtins that memsh replaces with its own
@@ -602,7 +591,7 @@ func (s *Shell) NetworkUsage() network.Usage {
 // Commands returns all command names known to this shell instance:
 // the static builtin list, registered native plugins, and loaded WASM plugins.
 func (s *Shell) Commands() []string {
-	seen := make(map[string]bool, len(s.builtins)+len(s.compiled))
+	seen := make(map[string]bool, len(s.builtins)+len(s.plugins))
 	var names []string
 	add := func(name string) {
 		if !seen[name] {
@@ -613,7 +602,7 @@ func (s *Shell) Commands() []string {
 	for n := range s.builtins {
 		add(n)
 	}
-	for n := range s.compiled {
+	for n := range s.plugins {
 		add(n)
 	}
 	sort.Strings(names)

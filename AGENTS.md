@@ -111,7 +111,7 @@ Shell.Run(ctx, script)
 ```
 
 **Key files:**
-- `pkg/shell/shell.go` — `Shell` struct, `New()`, `execHandler`, `changeDir`, `sourceFile`, one wazero runtime per shell, WASM pre-compiled at startup. After `Run`, `s.cwd = s.runner.Dir`.
+- `pkg/shell/shell.go` — `Shell` struct, `New()`, `execHandler`, `changeDir`, `sourceFile`. After `Run`, `s.cwd = s.runner.Dir`.
 - `pkg/shell/options.go` — all functional options: `WithFS`, `WithCwd`, `WithEnv`, `WithStdIO`, `WithPlugin`, `WithBuiltin`, `WithPluginBytes`, `WithWASMEnabled`, `WithPluginFilter`, `WithDisabledPlugins`, `WithAllowExternalCommands`, `WithInheritEnv`, `WithAliases`.
 - `pkg/shell/fs.go` — `openHandler` wires all file I/O to afero; `resolvePath` always returns absolute paths.
 - `pkg/shell/plugin.go` — WASM registry; `runWASIPlugin` (`_start` export) vs `runCustomPlugin` (`run` export).
@@ -220,7 +220,7 @@ Sessions are **always enabled** — no flag needed. Send `X-Session-ID: <id>` on
 - **I/O**: always use `interp.HandlerCtx(ctx).Stdout/.Stdin` — never the `s.stdout` field — so commands work correctly in pipes and redirects.
 - **Paths**: `resolvePath` always returns absolute paths with a leading `/`. `aferoSysFS.toAferoPath` prepends `/` because wazero passes paths without it.
 - **Plugin cwd**: inside a plugin use `sc.Cwd` / `sc.ResolvePath` (set per command from `interp.HandlerCtx(ctx).Dir`), never `s.cwd` — `s.cwd` only advances when `Run` returns, so it is stale after a `cd` earlier in the same script or inside a subshell. The interpreter's file handlers (open/stat/readdir/access, `source`) resolve through `s.handlerPath(ctx, path)` for the same reason.
-- **wazero lifecycle**: one `wazero.Runtime` per `Shell`. Modules compiled once at `New()`; only `InstantiateModule` called per invocation. Always call `shell.Close()`.
+- **wazero lifecycle**: runtimes and compiled modules are created on first use of a plugin (`compilePlugin` in `pkg/shell/plugin.go`), never in `New()`, which runs per request in server mode. Trusted plugins (`WithPluginBytes`, `~/.memsh/plugins`) share the process-wide `trustedWASMCache`; plugins from the virtual FS get their own uncached runtime and a 32 MiB size cap. Always call `shell.Close()`.
 - **`cd`**: `CdPlugin` calls `sc.SetCwd(dir)` which calls `s.changeDir`, updating both `s.cwd` and `s.runner.Dir` directly. `mvdan.cc/sh` still intercepts the literal `cd` builtin, so the plugin name `"cd"` works because the exec handler runs first via `interp.Interactive(true)` + alias expansion.
 - **Command errors**: a plugin just returns an error. `execHandler` prints it to the command's stderr GNU-style as `<cmd>: <err>` (adding the name only if the message does not already start with it; a missing command prints `memsh: <cmd>: command not found`) and turns it into a `*shell.CommandError` carrying exit status 1 (127 for command not found), so `||`, `if`, `$?` and `set -e` behave as in bash. Front ends print `Run` errors with `shell.ReportRunError`, which skips errors that carry an exit status. Return an `interp.ExitStatus` directly for a silent non-zero status (e.g. `grep` no match).
 - **External commands**: `next(ctx, args)` (real OS execution) is only called when `s.allowExternalCmds` is true. Default is blocked with `"<cmd>: command not found"`.

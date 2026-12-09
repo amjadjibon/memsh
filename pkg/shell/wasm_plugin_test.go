@@ -494,3 +494,43 @@ func TestWASMPluginMemoryLimit(t *testing.T) {
 		t.Fatal("module requesting >1 GiB memory ran without error")
 	}
 }
+
+// Plugins compile on first use, so an invalid module a session dropped into
+// /memsh/plugins fails only its own command instead of every shell created
+// on that filesystem.
+func TestInvalidSessionPluginFailsOnlyItself(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	if err := fs.MkdirAll("/memsh/plugins", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = afero.WriteFile(fs, "/memsh/plugins/broken.wasm", []byte("\x00asm\x01\x00\x00\x00garbage"), 0o644)
+	_ = afero.WriteFile(fs, "/memsh/plugins/good.wasm", buildCustomPluginModule("good\n"), 0o644)
+
+	var buf bytes.Buffer
+	s := newTestShell(t, &buf, shell.WithWASMEnabled(true), shell.WithFS(fs))
+	defer s.Close()
+	_ = s.Run(context.Background(), "broken; echo rc=$?; good")
+	got := buf.String()
+	if !strings.Contains(got, "plugin broken: compile:") || !strings.Contains(got, "rc=1\ngood\n") {
+		t.Fatalf("output = %q, want broken to fail alone", got)
+	}
+}
+
+// A session plugin over the size cap is refused before compiling, since a
+// compile cannot be cancelled by the request's timeout.
+func TestOversizedSessionPluginRefused(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	if err := fs.MkdirAll("/memsh/plugins", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := append([]byte("\x00asm\x01\x00\x00\x00"), make([]byte, 33<<20)...)
+	_ = afero.WriteFile(fs, "/memsh/plugins/big.wasm", big, 0o644)
+
+	var buf bytes.Buffer
+	s := newTestShell(t, &buf, shell.WithWASMEnabled(true), shell.WithFS(fs))
+	defer s.Close()
+	_ = s.Run(context.Background(), "big")
+	if got := buf.String(); !strings.Contains(got, "exceeds the 32 MiB limit") {
+		t.Fatalf("output = %q, want the size limit error", got)
+	}
+}

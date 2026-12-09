@@ -16,6 +16,7 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental/sysfs"
+	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
 	"mvdan.cc/sh/v3/interp"
 )
@@ -44,7 +45,23 @@ type WASMConfig struct {
 	// ExtraEnv are environment variables to set in the WASI module.
 	// Format: ["KEY=value", ...]
 	ExtraEnv []string
+
+	// fromSession marks a plugin found in the virtual FS, which a remote
+	// user may have written: it is size-capped and kept out of the shared
+	// compilation cache.
+	fromSession bool
 }
+
+// trustedWASMCache is shared by every shell in the process, so a plugin the
+// embedder supplied (WithPluginBytes, ~/.memsh/plugins) is compiled once, not
+// on every Shell. Compiling the Python runtime takes seconds. wazero never
+// evicts entries, so session plugins are not cached.
+var trustedWASMCache = wazero.NewCompilationCache()
+
+// maxSessionPluginBytes caps a virtual-FS plugin. Compiling cannot be
+// cancelled and its time grows with module size, so this bounds the CPU one
+// request can spend outside its timeout. The Python runtime is 26 MB.
+const maxSessionPluginBytes = 32 << 20
 
 // pluginRegistry maps command name → WASM config.
 type pluginRegistry map[string]WASMConfig
@@ -70,7 +87,9 @@ func (s *Shell) loadPlugins() error {
 				if err != nil {
 					return fmt.Errorf("plugin: read %s: %w", path, err)
 				}
-				s.plugins[name] = wasmConfigForPlugin(name, data)
+				cfg := wasmConfigForPlugin(name, data)
+				cfg.fromSession = true
+				s.plugins[name] = cfg
 			}
 			return nil
 		}); err != nil {
@@ -142,8 +161,7 @@ func realPluginDir() (string, error) {
 }
 
 // runPlugin executes a registered WASM plugin using the shared wazero runtime.
-// CompiledModules are pre-compiled at startup; this only instantiates the module.
-// If a plugin was added after startup it is compiled on first use and cached.
+// The module is compiled on first use (see compilePlugin).
 // pluginCwd returns the directory the current command runs in, as set by
 // execHandler, falling back to the shell's cwd.
 func (s *Shell) pluginCwd(ctx context.Context) string {
@@ -154,19 +172,9 @@ func (s *Shell) pluginCwd(ctx context.Context) string {
 }
 
 func (s *Shell) runPlugin(ctx context.Context, name string, args []string) error {
-	cm, ok := s.compiled[name]
-	if !ok {
-		// Plugin added after startup (e.g. dropped into virtual FS at runtime) — compile and cache.
-		wasmCfg, exists := s.plugins[name]
-		if !exists {
-			return fmt.Errorf("plugin %s: not found", name)
-		}
-		var err error
-		cm, err = s.rt.CompileModule(ctx, wasmCfg.Bytes)
-		if err != nil {
-			return fmt.Errorf("plugin %s: compile: %w", name, err)
-		}
-		s.compiled[name] = cm
+	rt, cm, err := s.compilePlugin(ctx, name)
+	if err != nil {
+		return err
 	}
 
 	hc := interp.HandlerCtx(ctx)
@@ -175,17 +183,76 @@ func (s *Shell) runPlugin(ctx context.Context, name string, args []string) error
 	_, hasRun := exports["run"]
 
 	if hasStart && !hasRun {
-		return s.runWASIPlugin(ctx, cm, hc, args, name)
+		return s.runWASIPlugin(ctx, rt, cm, hc, args, name)
 	}
-	return s.runCustomPlugin(ctx, cm, hc, args, name)
+	return s.runCustomPlugin(ctx, rt, cm, hc, args, name)
+}
+
+// compilePlugin returns the plugin's runtime and compiled module, creating
+// and compiling them on first use. A Shell is created per request in server
+// mode, so compiling every plugin up front cost each request seconds even
+// when no plugin ran, and one invalid session plugin failed every request.
+func (s *Shell) compilePlugin(ctx context.Context, name string) (wazero.Runtime, wazero.CompiledModule, error) {
+	s.wasmMu.Lock()
+	defer s.wasmMu.Unlock()
+	cfg, ok := s.plugins[name]
+	if !ok {
+		return nil, nil, fmt.Errorf("plugin %s: not found", name)
+	}
+	rt, err := s.wasmRuntime(cfg.fromSession)
+	if err != nil {
+		return nil, nil, fmt.Errorf("plugin %s: %w", name, err)
+	}
+	if cm, ok := s.compiled[name]; ok {
+		return rt, cm, nil
+	}
+	if cfg.fromSession && len(cfg.Bytes) > maxSessionPluginBytes {
+		return nil, nil, fmt.Errorf("plugin %s: %d bytes exceeds the %d MiB limit for plugins in /memsh/plugins",
+			name, len(cfg.Bytes), maxSessionPluginBytes>>20)
+	}
+	cm, err := rt.CompileModule(ctx, cfg.Bytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("plugin %s: compile: %w", name, err)
+	}
+	s.compiled[name] = cm
+	return rt, cm, nil
+}
+
+// wasmRuntime returns the runtime for trusted or session plugins, creating
+// it on first use. Must be called with wasmMu held.
+func (s *Shell) wasmRuntime(session bool) (wazero.Runtime, error) {
+	rt := &s.rt
+	if session {
+		rt = &s.sessionRt
+	}
+	if *rt != nil {
+		return *rt, nil
+	}
+	// CloseOnContextDone lets a request timeout terminate a running module
+	// (otherwise a guest busy loop never returns), and the page limit caps
+	// guest linear memory at wasmMaxMemoryPages*64KiB.
+	cfg := wazero.NewRuntimeConfig().
+		WithCloseOnContextDone(true).
+		WithMemoryLimitPages(wasmMaxMemoryPages)
+	if !session {
+		cfg = cfg.WithCompilationCache(trustedWASMCache)
+	}
+	ctx := context.Background()
+	r := wazero.NewRuntimeWithConfig(ctx, cfg)
+	if _, err := wasi_snapshot_preview1.Instantiate(ctx, r); err != nil {
+		_ = r.Close(ctx)
+		return nil, err
+	}
+	*rt = r
+	return r, nil
 }
 
 // runWASIPlugin runs a standard WASI module (_start is called during Instantiate).
-// WASI snapshot support is already registered on s.rt at startup.
+// WASI snapshot support is registered on rt when it is created.
 //
 // We mount the virtual FS directly via the experimental sysfs API so that
 // WASI writes go straight into afero.MemMapFs — no temp-dir bridge, no races.
-func (s *Shell) runWASIPlugin(ctx context.Context, compiled wazero.CompiledModule, hc interp.HandlerContext, args []string, name string) error {
+func (s *Shell) runWASIPlugin(ctx context.Context, rt wazero.Runtime, compiled wazero.CompiledModule, hc interp.HandlerContext, args []string, name string) error {
 	cfg, ok := s.plugins[name]
 	if !ok {
 		return fmt.Errorf("plugin %s: config not found", name)
@@ -264,7 +331,7 @@ func (s *Shell) runWASIPlugin(ctx context.Context, compiled wazero.CompiledModul
 		}
 	}
 
-	_, runErr := s.rt.InstantiateModule(ctx, compiled, modConfig)
+	_, runErr := rt.InstantiateModule(ctx, compiled, modConfig)
 	if runErr != nil {
 		var exitErr *sys.ExitError
 		if errors.As(runErr, &exitErr) {
@@ -281,8 +348,8 @@ func (s *Shell) runWASIPlugin(ctx context.Context, compiled wazero.CompiledModul
 // runCustomPlugin runs a memsh-native plugin (exports run(argc) and uses memsh:: host functions).
 // A fresh memsh host module is instantiated per invocation and closed when done,
 // so the per-call closures (hc, args) are properly scoped.
-func (s *Shell) runCustomPlugin(ctx context.Context, compiled wazero.CompiledModule, hc interp.HandlerContext, args []string, name string) error {
-	hostMod, err := s.rt.NewHostModuleBuilder("memsh").
+func (s *Shell) runCustomPlugin(ctx context.Context, rt wazero.Runtime, compiled wazero.CompiledModule, hc interp.HandlerContext, args []string, name string) error {
+	hostMod, err := rt.NewHostModuleBuilder("memsh").
 		NewFunctionBuilder().
 		WithFunc(func(ctx context.Context, m api.Module, ptr, length uint32) int32 {
 			buf, ok := m.Memory().Read(ptr, length)
@@ -399,7 +466,7 @@ func (s *Shell) runCustomPlugin(ctx context.Context, compiled wazero.CompiledMod
 	}
 	defer hostMod.Close(ctx)
 
-	mod, err := s.rt.InstantiateModule(ctx, compiled,
+	mod, err := rt.InstantiateModule(ctx, compiled,
 		wazero.NewModuleConfig().WithStartFunctions().WithName(""))
 	if err != nil {
 		return fmt.Errorf("plugin %s: instantiate: %w", name, err)
