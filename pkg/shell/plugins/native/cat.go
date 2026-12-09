@@ -25,7 +25,7 @@ var _ plugins.PluginInfo = CatPlugin{}
 // catFormat holds cat's output options and the state that carries across
 // files: GNU cat keeps numbering lines and squeezing blanks between them.
 type catFormat struct {
-	number, numberNonBlank, squeeze bool
+	number, numberNonBlank, squeeze     bool
 	showEnds, showTabs, showNonPrinting bool
 
 	line      int
