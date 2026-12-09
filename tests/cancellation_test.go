@@ -20,6 +20,7 @@ func TestLongRunningPluginsHonourContext(t *testing.T) {
 		"awk":  `awk 'BEGIN { while (1) {} }'`,
 		"jq":   `jq -n '[range(1;infinite)] | length'`,
 		"yq":   `echo 'a: 1' | yq '[range(1;infinite)] | length'`,
+		"sed":  `echo x | sed ':a;ba'`,
 	}
 	for name, script := range scripts {
 		t.Run(name, func(t *testing.T) {

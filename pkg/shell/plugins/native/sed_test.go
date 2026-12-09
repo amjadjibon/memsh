@@ -44,11 +44,11 @@ func TestSedMissingExpression(t *testing.T) {
 	}
 }
 
-func TestSedUnsupportedExpression(t *testing.T) {
+func TestSedUnknownCommand(t *testing.T) {
 	ctx := context.Background()
 	var buf strings.Builder
 	s := tests.NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
-	if err := s.Run(ctx, `echo hi | sed 'p'`); err == nil {
-		t.Fatal("expected error for unsupported expression")
+	if err := s.Run(ctx, `echo hi | sed 'k'`); err == nil {
+		t.Fatal("expected error for unknown command")
 	}
 }
