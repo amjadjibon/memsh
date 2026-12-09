@@ -75,9 +75,9 @@ func TestWc(t *testing.T) {
 		if err := s.Run(ctx, "wc -l /a.txt /b.txt"); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		out := buf.String()
-		if !strings.Contains(out, "2") || !strings.Contains(out, "1") {
-			t.Errorf("expected file counts in output: %q", out)
+		const want = "2 /a.txt\n0 /b.txt\n2 total\n"
+		if got := buf.String(); got != want {
+			t.Errorf("got %q, want %q", got, want)
 		}
 	})
 }

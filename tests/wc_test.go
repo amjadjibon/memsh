@@ -73,9 +73,30 @@ func TestWc(t *testing.T) {
 		if err := s.Run(ctx, "wc -l /a.txt /b.txt"); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		out := buf.String()
-		if !strings.Contains(out, "2") || !strings.Contains(out, "1") {
-			t.Errorf("expected file counts in output: %q", out)
+		const want = "2 /a.txt\n0 /b.txt\n2 total\n"
+		if got := buf.String(); got != want {
+			t.Errorf("got %q, want %q", got, want)
 		}
 	})
+}
+
+func TestWcCountsNewlineBytes(t *testing.T) {
+	for _, tc := range []struct {
+		script, want string
+	}{
+		{"printf 'one' | wc -l", "0\n"},
+		{"printf 'one\\ntwo' | wc -l", "1\n"},
+		{"printf 'one\\ntwo\\n' | wc -l", "2\n"},
+	} {
+		t.Run(tc.script, func(t *testing.T) {
+			var buf strings.Builder
+			s := NewTestShell(t, &buf)
+			if err := s.Run(t.Context(), tc.script); err != nil {
+				t.Fatal(err)
+			}
+			if got := buf.String(); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

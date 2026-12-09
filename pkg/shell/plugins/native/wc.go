@@ -132,9 +132,6 @@ func wcCount(data []byte) (lines, words, bytes_ int) {
 	bytes_ = len(data)
 	content := string(data)
 	lines = strings.Count(content, "\n")
-	if len(content) > 0 && !strings.HasSuffix(content, "\n") {
-		lines++
-	}
 	words = len(strings.Fields(content))
 	return
 }
