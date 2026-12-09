@@ -170,8 +170,10 @@ func TestBuiltins(t *testing.T) {
 				if err == nil {
 					t.Fatalf("expected error containing %q; got nil", tc.wantErrStr)
 				}
-				if !strings.Contains(err.Error(), tc.wantErrStr) {
-					t.Errorf("error %q does not contain %q", err.Error(), tc.wantErrStr)
+				// A command either returns its message or prints it to
+				// stderr (wired to buf) and returns only an exit status.
+				if !strings.Contains(err.Error()+buf.String(), tc.wantErrStr) {
+					t.Errorf("error %q and output %q do not contain %q", err.Error(), buf.String(), tc.wantErrStr)
 				}
 				return
 			}
