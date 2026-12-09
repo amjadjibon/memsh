@@ -213,7 +213,7 @@ Sessions are **always enabled** — no flag needed. Send `X-Session-ID: <id>` on
 
 **Session design:** `session.Entry` (`internal/session/store.go`) stores `afero.Fs` (pointer — mutations persist across requests) + `cwd` + `RcLoaded` bool. Each request creates a new `Shell` with `WithFS(entry.Fs)` and `WithStdIO(...)` so output is captured per-request while the FS is shared. Aliases are serialised to `/.memsh_aliases` in the virtual FS between requests via `session.SaveAliases`/`RestoreAliases`.
 
-**Flags:** `--addr` (`127.0.0.1:8080`), `--session-ttl` (`30m`), `--timeout` (`30s`, min 5s), `--cors-origin`, `--api-key` (Bearer auth on mutating endpoints), `--trust-proxy`, `--max-sessions` (`100`), `--session-store`, `--session-max-{files,bytes,runtime}`, `--ssh`/`--ssh-addr`/`--ssh-host-key`, plus the `--net-*` network flags. See `cmd/serve.go`.
+**Flags:** `--addr` (`127.0.0.1:8080`), `--session-ttl` (`30m`), `--timeout` (`30s`, min 5s), `--cors-origin`, `--api-key` (Bearer auth on every endpoint except `GET /` and `GET /health`), `--trust-proxy`, `--max-sessions` (`100`), `--session-store`, `--session-max-{files,bytes,runtime}`, `--ssh`/`--ssh-addr`/`--ssh-host-key`, plus the `--net-*` network flags. See `cmd/serve.go`.
 
 ## Critical implementation rules
 
