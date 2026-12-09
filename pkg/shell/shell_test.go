@@ -1248,7 +1248,7 @@ func TestChmodDiffStatHelp(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		out := buf.String()
-		for _, want := range []string{"File:", "Size:", "Mode:", "ModTime:"} {
+		for _, want := range []string{"File:", "Size:", "Access: (0644/-rw-r--r--)", "Modify:"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("stat output missing %q: %s", want, out)
 			}

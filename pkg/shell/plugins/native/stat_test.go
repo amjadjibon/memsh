@@ -22,7 +22,7 @@ func TestStatPrintsFileInfo(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Size: 5") || !strings.Contains(out, "IsDir: false") {
+	if !strings.Contains(out, "Size: 5") || !strings.Contains(out, "regular file") {
 		t.Fatalf("output = %q, want file stat details", out)
 	}
 }
