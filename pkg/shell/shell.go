@@ -198,6 +198,7 @@ func New(opts ...Option) (*Shell, error) {
 		interp.ReadDirHandler2(s.readDirHandler),
 		interp.StatHandler(s.statHandler),
 		interp.AccessHandler(s.accessHandler),
+		interp.CallHandler(s.callHandler),
 		interp.ExecHandlers(s.execHandler),
 		interp.Interactive(true), // enable alias expansion
 	)
@@ -253,6 +254,32 @@ func (s *Shell) Close() error {
 		return s.rt.Close(context.Background())
 	}
 	return nil
+}
+
+// pluginBuiltins are mvdan.cc/sh builtins that memsh replaces with its own
+// more complete plugin of the same name.
+var pluginBuiltins = map[string]bool{"printf": true}
+
+// pluginCallPrefix marks a call rewritten by callHandler. A shell word cannot
+// contain a NUL byte, so no script can name such a command itself.
+const pluginCallPrefix = "\x00plugin:"
+
+// callHandler sends calls of a builtin listed in pluginBuiltins to its plugin:
+// mvdan.cc/sh runs its own builtins without consulting the exec handler, so
+// the name is rewritten for dispatch to map back. A shell function of that
+// name still wins, as in bash.
+func (s *Shell) callHandler(_ context.Context, args []string) ([]string, error) {
+	name := args[0]
+	if !pluginBuiltins[name] || s.runner.Funcs[name] != nil {
+		return args, nil
+	}
+	if _, ok := s.builtins[name]; !ok { // disabled by configuration
+		return args, nil
+	}
+	rewritten := make([]string, len(args))
+	copy(rewritten, args)
+	rewritten[0] = pluginCallPrefix + name
+	return rewritten, nil
 }
 
 // Exit statuses bash uses for a command that cannot be run.
@@ -326,6 +353,9 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	return func(ctx context.Context, args []string) error {
 		if len(args) == 0 {
 			return nil
+		}
+		if name, ok := strings.CutPrefix(args[0], pluginCallPrefix); ok {
+			args = append([]string{name}, args[1:]...)
 		}
 
 		// Resolve against the directory this command runs in (after any cd

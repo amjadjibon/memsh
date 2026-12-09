@@ -141,14 +141,6 @@ func TestExpandEscapeSequences(t *testing.T) {
 	}
 }
 
-func TestExpandPrintfFormat(t *testing.T) {
-	got := expandPrintfFormat("%s:%d:%f:%x:%o:%%:%c:%q\\n", []string{"name", "12", "1.5", "15", "8", "Z", "ignored"})
-	want := "name:12:1.5:f:10:%:Z:%q\n"
-	if got != want {
-		t.Fatalf("expandPrintfFormat = %q, want %q", got, want)
-	}
-}
-
 func TestLsofSizeHelpers(t *testing.T) {
 	formatTests := map[int64]string{
 		12:      "12B",

@@ -11,9 +11,8 @@ import (
 	"github.com/amjadjibon/memsh/tests"
 )
 
-// "printf" is a recognized builtin name in mvdan.cc/sh's runner, so a literal
-// leading "printf" is always handled by its own implementation, never
-// reaching PrintfPlugin.Run. Reach it dynamically via "xargs" instead.
+// The plugin is reached both directly (the shell routes the printf builtin
+// to it) and dynamically through commands such as xargs.
 
 func TestPrintfPluginViaXargs(t *testing.T) {
 	ctx := context.Background()
