@@ -92,3 +92,28 @@ func TestLsInvalidOption(t *testing.T) {
 		t.Fatal("expected error for invalid option")
 	}
 }
+
+// Directory listings show the ten-character mode string, the same as for a
+// single file, with no doubled type character.
+func TestLsLongFormatModeColumn(t *testing.T) {
+	ctx := context.Background()
+	fs := afero.NewMemMapFs()
+	_ = afero.WriteFile(fs, "/a.txt", []byte("hello"), 0o640)
+	_ = fs.Mkdir("/dir", 0o755)
+
+	var buf strings.Builder
+	s := tests.NewTestShell(t, &buf, shell.WithFS(fs))
+	if err := s.Run(ctx, `ls -l /`); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	want := []string{"-rw-r----- ", "drwxr-xr-x "}
+	if len(lines) != len(want) {
+		t.Fatalf("output = %q", buf.String())
+	}
+	for i, prefix := range want {
+		if !strings.HasPrefix(lines[i], prefix) {
+			t.Errorf("line %d = %q, want prefix %q", i, lines[i], prefix)
+		}
+	}
+}

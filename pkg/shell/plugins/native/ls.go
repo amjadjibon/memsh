@@ -104,11 +104,7 @@ func runLs(ctx context.Context, args []string) error {
 					ci = nil
 				}
 				if ci != nil {
-					prefix := "-"
-					if ci.IsDir() {
-						prefix = "d"
-					}
-					fmt.Fprintf(hc.Stdout, "%s%s  %8d  %s  %s\n", prefix, ci.Mode().Perm(), ci.Size(), ci.ModTime().Format("Jan 02 15:04"), name)
+					fmt.Fprintf(hc.Stdout, "%s  %8d  %s  %s\n", ci.Mode(), ci.Size(), ci.ModTime().Format("Jan 02 15:04"), name)
 				} else {
 					fmt.Fprintln(hc.Stdout, name)
 				}
