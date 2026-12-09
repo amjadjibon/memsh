@@ -29,7 +29,7 @@ func (WhoamiPlugin) Run(ctx context.Context, args []string) error {
 	// Never fall back to the host user: in server mode that would leak the
 	// account memsh runs as. Use the fixed virtual identity instead.
 	if name == "" {
-		name = virtualUser
+		name = VirtualUser
 	}
 
 	fmt.Fprintln(hc.Stdout, name)

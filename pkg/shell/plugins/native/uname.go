@@ -103,7 +103,7 @@ func (UnamePlugin) Run(ctx context.Context, args []string) error {
 		node = sc.Env("HOSTNAME")
 	}
 	if node == "" {
-		node = virtualHostname
+		node = VirtualHostname
 	}
 
 	release := sc.Env("UNAME_RELEASE")

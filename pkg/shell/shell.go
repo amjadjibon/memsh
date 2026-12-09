@@ -80,27 +80,45 @@ type Shell struct {
 type shellEnviron struct {
 	env    map[string]string
 	parent expand.Environ
+	// defaults apply when neither env nor parent sets the name. Without
+	// them mvdan.cc/sh fills HOME, UID, EUID and GID from the host account.
+	defaults map[string]expand.Variable
 }
 
 func newShellEnviron(env map[string]string, inheritEnv bool) *shellEnviron {
+	// Like bash, UID, EUID and GID are read-only shell variables, not
+	// exported ones; they match what id reports.
+	id := func(v string) expand.Variable {
+		return expand.Variable{Set: true, ReadOnly: true, Kind: expand.String, Str: v}
+	}
+	defaults := map[string]expand.Variable{
+		"UID":  id(native.VirtualUID),
+		"EUID": id(native.VirtualUID),
+		"GID":  id(native.VirtualGID),
+	}
 	var parent expand.Environ
 	if inheritEnv {
 		parent = expand.ListEnviron(os.Environ()...)
 	} else {
 		parent = expand.ListEnviron()
+		defaults["HOME"] = expand.Variable{Set: true, Exported: true, Kind: expand.String, Str: "/"}
 	}
-	return &shellEnviron{env: env, parent: parent}
+	return &shellEnviron{env: env, parent: parent, defaults: defaults}
 }
 
 func (e *shellEnviron) Get(name string) expand.Variable {
 	if v, ok := e.env[name]; ok {
 		return expand.Variable{Set: true, Exported: true, Kind: expand.String, Str: v}
 	}
-	return e.parent.Get(name)
+	if vr := e.parent.Get(name); vr.IsSet() {
+		return vr
+	}
+	return e.defaults[name]
 }
 
 func (e *shellEnviron) Each(fn func(name string, vr expand.Variable) bool) {
-	// Yield each name once: shell-set values override inherited ones.
+	// Yield each name once: shell-set values override inherited ones,
+	// which override defaults.
 	stopped := false
 	e.parent.Each(func(name string, vr expand.Variable) bool {
 		if _, ok := e.env[name]; ok {
@@ -117,6 +135,14 @@ func (e *shellEnviron) Each(fn func(name string, vr expand.Variable) bool) {
 	}
 	for name, v := range e.env {
 		if !fn(name, expand.Variable{Set: true, Exported: true, Kind: expand.String, Str: v}) {
+			return
+		}
+	}
+	for name, vr := range e.defaults {
+		if _, ok := e.env[name]; ok || e.parent.Get(name).IsSet() {
+			continue
+		}
+		if !fn(name, vr) {
 			return
 		}
 	}

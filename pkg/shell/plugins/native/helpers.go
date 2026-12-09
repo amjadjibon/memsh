@@ -309,10 +309,10 @@ func parseDuration(s string) (time.Duration, error) {
 // environment does not set USER/UID/GID/HOSTNAME. Host values are never used
 // so a remote client cannot learn the account or machine memsh runs on.
 const (
-	virtualUser     = "memsh"
-	virtualUID      = "1000"
-	virtualGID      = "1000"
-	virtualHostname = "memsh"
+	VirtualUser     = "memsh"
+	VirtualUID      = "1000"
+	VirtualGID      = "1000"
+	VirtualHostname = "memsh"
 )
 
 // isLegacyCount reports whether a is the historical "-N" count form accepted

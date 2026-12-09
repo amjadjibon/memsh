@@ -94,13 +94,13 @@ func resolveIdentity(sc plugins.ShellContext) (uid, gid, username, groupName str
 		username = sc.Env("LOGNAME")
 	}
 	if uid == "" {
-		uid = virtualUID
+		uid = VirtualUID
 	}
 	if gid == "" {
-		gid = virtualGID
+		gid = VirtualGID
 	}
 	if username == "" {
-		username = virtualUser
+		username = VirtualUser
 	}
 	groupName = sc.Env("GROUP")
 	if groupName == "" {

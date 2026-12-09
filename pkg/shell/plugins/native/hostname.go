@@ -45,7 +45,7 @@ func (HostnamePlugin) Run(ctx context.Context, args []string) error {
 	// policy and would reveal the host's identity).
 	host := sc.Env("HOSTNAME")
 	if host == "" {
-		host = virtualHostname
+		host = VirtualHostname
 	}
 
 	switch {
