@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -62,38 +63,36 @@ func TestHeadAndTailLines(t *testing.T) {
 	}
 }
 
-func TestParseRangeList(t *testing.T) {
+func TestParseCutList(t *testing.T) {
 	tests := []struct {
-		name string
 		spec string
-		max  int
-		want []int
+		want cutList
 	}{
-		{name: "single values", spec: "1,3", max: 5, want: []int{0, 2}},
-		{name: "closed range", spec: "2-4", max: 5, want: []int{1, 2, 3}},
-		{name: "open start", spec: "-2", max: 5, want: []int{0, 1}},
-		{name: "open end", spec: "4-", max: 5, want: []int{3, 4}},
-		{name: "duplicates sorted", spec: "3,1,3", max: 5, want: []int{0, 2}},
+		{"1,3", cutList{{1, 1}, {3, 3}}},
+		{"2-4", cutList{{2, 4}}},
+		{"-2", cutList{{1, 2}}},
+		{"4-", cutList{{4, math.MaxInt}}},
+		{"3,1,3,2", cutList{{1, 3}}},
+		{"5-,2-3,1", cutList{{1, 3}, {5, math.MaxInt}}},
 	}
-
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseRangeList(tt.spec, tt.max)
+		t.Run(tt.spec, func(t *testing.T) {
+			got, err := parseCutList(tt.spec)
 			if err != nil {
-				t.Fatalf("parseRangeList returned error: %v", err)
+				t.Fatalf("parseCutList returned error: %v", err)
 			}
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("parseRangeList = %v, want %v", got, tt.want)
+				t.Fatalf("parseCutList = %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestParseRangeListRejectsInvalidSpecs(t *testing.T) {
-	for _, spec := range []string{"0", "a", "2-b", "0-2"} {
+func TestParseCutListRejectsInvalidSpecs(t *testing.T) {
+	for _, spec := range []string{"0", "a", "2-b", "0-2", "3-1", "-", "1,,2"} {
 		t.Run(spec, func(t *testing.T) {
-			if _, err := parseRangeList(spec, 5); err == nil {
-				t.Fatal("parseRangeList returned nil error")
+			if _, err := parseCutList(spec); err == nil {
+				t.Fatal("parseCutList returned nil error")
 			}
 		})
 	}

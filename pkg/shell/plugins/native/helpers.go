@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -186,53 +185,6 @@ func tailLines(r io.Reader, w io.Writer, n int) error {
 		}
 	}
 	return nil
-}
-
-func parseRangeList(spec string, max int) ([]int, error) {
-	seen := map[int]bool{}
-	for _, part := range strings.Split(spec, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if idx := strings.Index(part, "-"); idx >= 0 {
-			startStr := part[:idx]
-			endStr := part[idx+1:]
-			start := 1
-			end := max
-			if startStr != "" {
-				v, err := strconv.Atoi(startStr)
-				if err != nil || v < 1 {
-					return nil, fmt.Errorf("invalid range %q", part)
-				}
-				start = v
-			}
-			if endStr != "" {
-				v, err := strconv.Atoi(endStr)
-				if err != nil || v < 1 {
-					return nil, fmt.Errorf("invalid range %q", part)
-				}
-				end = v
-			}
-			for i := start; i <= end; i++ {
-				seen[i-1] = true
-			}
-			continue
-		}
-
-		v, err := strconv.Atoi(part)
-		if err != nil || v < 1 {
-			return nil, fmt.Errorf("invalid field %q", part)
-		}
-		seen[v-1] = true
-	}
-
-	result := make([]int, 0, len(seen))
-	for i := range seen {
-		result = append(result, i)
-	}
-	slices.Sort(result)
-	return result, nil
 }
 
 func expandTrSet(s string) []rune {
