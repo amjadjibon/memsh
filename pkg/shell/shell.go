@@ -373,8 +373,13 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			return filepath.Join(cwd, p)
 		}
 
+		var vfs afero.Fs = s.fs
+		if fifos := s.procSubFIFOs(args); fifos != nil {
+			vfs = fifoFs{Fs: s.fs, fifos: fifos}
+		}
+
 		ctx = plugins.WithShellContext(ctx, plugins.ShellContext{
-			FS:  s.fs,
+			FS:  vfs,
 			Cwd: cwd,
 			// Read the environment this command was started with, so exported
 			// variables and "VAR=x cmd" prefixes are visible, not just the
