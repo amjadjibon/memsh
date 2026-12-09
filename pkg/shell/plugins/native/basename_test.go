@@ -76,7 +76,7 @@ func TestDirname(t *testing.T) {
 		{"dirname /foo/bar.txt", "/foo"},
 		{"dirname bar", "."},
 		{"dirname /", "/"},
-		{"dirname /foo/", "/foo"},
+		{"dirname /foo/", "/"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.cmd, func(t *testing.T) {

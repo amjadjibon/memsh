@@ -17,6 +17,8 @@ func TestBasename(t *testing.T) {
 		{"basename /foo/bar.txt", "bar.txt"},
 		{"basename /foo/bar.txt .txt", "bar"},
 		{"basename bar", "bar"},
+		{"basename foo foo", "foo"},
+		{"basename ''", ""},
 		{"basename /", "/"},
 		{"basename /foo/", "foo"},
 	}
@@ -74,7 +76,11 @@ func TestDirname(t *testing.T) {
 		{"dirname /foo/bar.txt", "/foo"},
 		{"dirname bar", "."},
 		{"dirname /", "/"},
-		{"dirname /foo/", "/foo"},
+		{"dirname /foo/", "/"},
+		{"dirname foo/", "."},
+		{"dirname a/../b", "a/.."},
+		{"dirname a//b//c/", "a//b"},
+		{"dirname ////", "/"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.cmd, func(t *testing.T) {

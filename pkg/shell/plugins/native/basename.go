@@ -3,7 +3,7 @@ package native
 import (
 	"context"
 	"fmt"
-	"path/filepath"
+	"path"
 	"strings"
 
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
@@ -71,8 +71,11 @@ doneFlags:
 	}
 
 	for _, name := range names {
-		b := filepath.Base(name)
-		if suffix != "" {
+		b := ""
+		if name != "" {
+			b = path.Base(name)
+		}
+		if b != suffix {
 			b = strings.TrimSuffix(b, suffix)
 		}
 		fmt.Fprintln(hc.Stdout, b)
@@ -97,7 +100,16 @@ func (DirnamePlugin) Run(ctx context.Context, args []string) error {
 	}
 
 	for _, name := range args[1:] {
-		fmt.Fprintln(hc.Stdout, filepath.Dir(name))
+		// Strip trailing slashes and the final component without cleaning the path.
+		trimmed := strings.TrimRight(name, "/")
+		dir := "."
+		if slash := strings.LastIndexByte(trimmed, '/'); slash >= 0 {
+			dir = strings.TrimRight(trimmed[:slash], "/")
+		}
+		if dir == "" || (trimmed == "" && name != "") {
+			dir = "/"
+		}
+		fmt.Fprintln(hc.Stdout, dir)
 	}
 	return nil
 }
