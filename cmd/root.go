@@ -456,7 +456,7 @@ func init() {
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.Flags().StringVarP(&execCommand, "command", "c", "", "Execute a command string")
 	rootCmd.Flags().BoolVarP(&debugMode, "debug", "d", false, "Enable debug output")
-	rootCmd.Flags().IntVar(&localMaxFiles, "max-files", 0, "Maximum files in local shell filesystem (0 = unlimited)")
+	rootCmd.Flags().IntVar(&localMaxFiles, "max-files", 0, "Maximum files and directories in local shell filesystem (0 = unlimited)")
 	rootCmd.Flags().Int64Var(&localMaxBytes, "max-bytes", 0, "Maximum total bytes in local shell filesystem (0 = unlimited)")
 	rootCmd.Flags().DurationVar(&localMaxRuntime, "max-runtime", 0, "Maximum cumulative runtime for local shell commands (0 = unlimited)")
 	rootCmd.Flags().StringVar(&localStoreDir, "session-store", "", "Directory for local session persistence (requires --session-id)")

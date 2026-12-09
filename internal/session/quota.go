@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -19,8 +20,10 @@ var ErrQuotaExceeded = errors.New("session filesystem quota exceeded")
 // as data is written, instead of after a command has finished. Usage is
 // measured once when the wrapper is created and then tracked incrementally.
 //
-// It accounts for regular-file sizes only (directories are free), matching
-// Limits.ValidateFS.
+// Every entry, file or directory, counts as one file and is charged
+// entryCost bytes for its path and bookkeeping on top of its content, the
+// same way Limits.ValidateFS measures a filesystem. Otherwise empty files,
+// directories and long names would hold memory the quota never sees.
 type QuotaFs struct {
 	afero.Fs
 	maxBytes int64
@@ -29,6 +32,43 @@ type QuotaFs struct {
 	mu    sync.Mutex
 	bytes int64
 	files int
+}
+
+// entryOverhead approximates what an in-memory filesystem keeps per entry
+// besides its path and content (file record, map slots, directory link).
+const entryOverhead = 128
+
+// entryCost is the byte charge for one entry at path, excluding content.
+func entryCost(path string) int64 {
+	return entryOverhead + int64(len(cleanPath(path)))
+}
+
+func cleanPath(path string) string {
+	path = filepath.Clean(path)
+	if path == "." || path == ".." {
+		return "/"
+	}
+	return path
+}
+
+// treeUsage counts every entry under root (root included unless it is "/")
+// with its entry cost and, for regular files, its size.
+func treeUsage(fs afero.Fs, root string) (files int, bytes int64, err error) {
+	err = afero.Walk(fs, root, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if cleanPath(path) == "/" {
+			return nil
+		}
+		files++
+		bytes += entryCost(path)
+		if !info.IsDir() {
+			bytes += info.Size()
+		}
+		return nil
+	})
+	return files, bytes, err
 }
 
 // WrapFS returns fs wrapped in a QuotaFs when l has filesystem limits, and fs
@@ -44,7 +84,7 @@ func (l Limits) WrapFS(fs afero.Fs) (afero.Fs, error) {
 	return &QuotaFs{Fs: fs, maxBytes: l.MaxBytes, maxFiles: l.MaxFiles, bytes: bytes, files: files}, nil
 }
 
-// Usage reports the tracked file count and byte total.
+// Usage reports the tracked entry count and byte total.
 func (q *QuotaFs) Usage() (files int, bytes int64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -69,14 +109,49 @@ func (q *QuotaFs) reserve(dBytes int64, dFiles int) error {
 	return nil
 }
 
-// fileSize returns the size of a regular file at name and whether it exists
-// as a regular file.
-func (q *QuotaFs) fileSize(name string) (int64, bool) {
+// entryUsage returns what the single entry at name is charged (its entry
+// cost plus, for a regular file, its size) and whether it exists.
+func (q *QuotaFs) entryUsage(name string) (bytes int64, exists bool) {
 	info, err := q.Fs.Stat(name)
-	if err != nil || info.IsDir() {
+	if err != nil {
 		return 0, false
 	}
-	return info.Size(), true
+	bytes = entryCost(name)
+	if !info.IsDir() {
+		bytes += info.Size()
+	}
+	return bytes, true
+}
+
+// createEntries runs op, which creates name and, as the in-memory
+// filesystem does, any missing parent directories, charging an entry for
+// each path that does not exist yet.
+func (q *QuotaFs) createEntries(op, name string, create func() error) error {
+	var files int
+	var bytes int64
+	for p := cleanPath(name); p != "/"; p = filepath.Dir(p) {
+		if _, err := q.Fs.Stat(p); err == nil {
+			break
+		}
+		files++
+		bytes += entryCost(p)
+	}
+	if err := q.reserve(bytes, files); err != nil {
+		return &os.PathError{Op: op, Path: name, Err: err}
+	}
+	if err := create(); err != nil {
+		_ = q.reserve(-bytes, -files)
+		return err
+	}
+	return nil
+}
+
+func (q *QuotaFs) Mkdir(name string, perm os.FileMode) error {
+	return q.createEntries("mkdir", name, func() error { return q.Fs.Mkdir(name, perm) })
+}
+
+func (q *QuotaFs) MkdirAll(path string, perm os.FileMode) error {
+	return q.createEntries("mkdir", path, func() error { return q.Fs.MkdirAll(path, perm) })
 }
 
 func (q *QuotaFs) Create(name string) (afero.File, error) {
@@ -92,56 +167,50 @@ func (q *QuotaFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File,
 		return q.Fs.OpenFile(name, flag, perm)
 	}
 
-	size, exists := q.fileSize(name)
-	if !exists && flag&os.O_CREATE != 0 {
-		if err := q.reserve(0, 1); err != nil {
-			return nil, &os.PathError{Op: "open", Path: name, Err: err}
-		}
+	var size int64
+	info, statErr := q.Fs.Stat(name)
+	exists := statErr == nil
+	if exists && !info.IsDir() {
+		size = info.Size()
 	}
-	f, err := q.Fs.OpenFile(name, flag, perm)
+	var f afero.File
+	open := func() (err error) {
+		f, err = q.Fs.OpenFile(name, flag, perm)
+		return err
+	}
+	var err error
+	if !exists && flag&os.O_CREATE != 0 {
+		err = q.createEntries("open", name, open)
+	} else {
+		err = open()
+	}
 	if err != nil {
-		if !exists && flag&os.O_CREATE != 0 {
-			_ = q.reserve(0, -1)
-		}
 		return nil, err
 	}
 	if exists && flag&os.O_TRUNC != 0 && size > 0 {
 		_ = q.reserve(-size, 0)
 	}
-	info, statErr := f.Stat()
-	if statErr == nil && info.IsDir() {
+	if fi, err := f.Stat(); err == nil && fi.IsDir() {
 		return f, nil
 	}
 	return &quotaFile{File: f, q: q, appendMode: flag&os.O_APPEND != 0}, nil
 }
 
+// Remove refunds only the named entry: the in-memory filesystem leaves the
+// records of a removed directory's children allocated.
 func (q *QuotaFs) Remove(name string) error {
-	size, exists := q.fileSize(name)
+	bytes, exists := q.entryUsage(name)
 	if err := q.Fs.Remove(name); err != nil {
 		return err
 	}
 	if exists {
-		_ = q.reserve(-size, -1)
+		_ = q.reserve(-bytes, -1)
 	}
 	return nil
 }
 
 func (q *QuotaFs) RemoveAll(path string) error {
-	var files int
-	var bytes int64
-	if info, err := q.Fs.Stat(path); err == nil {
-		if info.IsDir() {
-			_ = afero.Walk(q.Fs, path, func(_ string, fi os.FileInfo, err error) error {
-				if err == nil && !fi.IsDir() {
-					files++
-					bytes += fi.Size()
-				}
-				return nil
-			})
-		} else {
-			files, bytes = 1, info.Size()
-		}
-	}
+	files, bytes, _ := treeUsage(q.Fs, path)
 	if err := q.Fs.RemoveAll(path); err != nil {
 		return err
 	}
@@ -149,13 +218,31 @@ func (q *QuotaFs) RemoveAll(path string) error {
 	return nil
 }
 
+// Rename recharges the moved entries for their new paths (a directory
+// renames all its descendants) and refunds an entry it replaces.
 func (q *QuotaFs) Rename(oldname, newname string) error {
-	dstSize, dstExists := q.fileSize(newname)
+	if cleanPath(oldname) == cleanPath(newname) {
+		return q.Fs.Rename(oldname, newname)
+	}
+	moved, _, _ := treeUsage(q.Fs, oldname)
+	delta := int64(moved) * int64(len(cleanPath(newname))-len(cleanPath(oldname)))
+	dstBytes, dstExists := q.entryUsage(newname)
+	if delta > 0 {
+		if err := q.reserve(delta, 0); err != nil {
+			return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: err}
+		}
+	}
 	if err := q.Fs.Rename(oldname, newname); err != nil {
+		if delta > 0 {
+			_ = q.reserve(-delta, 0)
+		}
 		return err
 	}
+	if delta < 0 {
+		_ = q.reserve(delta, 0)
+	}
 	if dstExists {
-		_ = q.reserve(-dstSize, -1)
+		_ = q.reserve(-dstBytes, -1)
 	}
 	return nil
 }

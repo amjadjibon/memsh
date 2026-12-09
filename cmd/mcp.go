@@ -285,7 +285,7 @@ func init() {
 	mcpCmd.Flags().Int("max-sessions", 100, "Maximum concurrent http/sse sessions, each with its own shell (0 = unlimited)")
 	mcpCmd.Flags().Duration("session-ttl", 30*time.Minute, "Close http sessions idle for this long (0 = never)")
 	mcpCmd.Flags().Int64("session-max-bytes", defaultSessionMaxBytes, "Maximum bytes per session filesystem, enforced on write (0 = unlimited)")
-	mcpCmd.Flags().Int("session-max-files", 0, "Maximum files per session filesystem (0 = unlimited)")
+	mcpCmd.Flags().Int("session-max-files", 0, "Maximum files and directories per session filesystem (0 = unlimited)")
 	addNetworkFlags(mcpCmd.Flags(), &mcpNetFlags)
 	rootCmd.AddCommand(mcpCmd)
 }

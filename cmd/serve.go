@@ -271,7 +271,7 @@ func init() {
 	serveCmd.Flags().Bool("trust-proxy", false, "Trust X-Forwarded-For for client IP (rate limiting). Enable only behind a trusted reverse proxy.")
 	serveCmd.Flags().Int("max-sessions", 100, "Maximum number of concurrent sessions (0 = unlimited)")
 	serveCmd.Flags().String("session-store", "", "Directory path for durable session persistence (empty = in-memory only)")
-	serveCmd.Flags().Int("session-max-files", 0, "Maximum files per session filesystem (0 = unlimited)")
+	serveCmd.Flags().Int("session-max-files", 0, "Maximum files and directories per session filesystem (0 = unlimited)")
 	serveCmd.Flags().Int64("session-max-bytes", defaultSessionMaxBytes, "Maximum total bytes per session filesystem, enforced on write (0 = unlimited)")
 	serveCmd.Flags().Duration("session-max-runtime", 0, "Maximum cumulative command runtime per session (0 = unlimited)")
 	serveCmd.Flags().Bool("ssh", false, "Enable SSH server for remote shell access")

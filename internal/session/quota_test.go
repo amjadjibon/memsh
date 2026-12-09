@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -37,7 +38,8 @@ func TestWrapFSWithoutLimitsIsPassthrough(t *testing.T) {
 }
 
 func TestQuotaFsRejectsWritePastByteLimit(t *testing.T) {
-	q := newQuota(t, Limits{MaxBytes: 10}, map[string]string{"/a": "1234"})
+	entries := entryCost("/a") + entryCost("/b")
+	q := newQuota(t, Limits{MaxBytes: entries + 10}, map[string]string{"/a": "1234"})
 
 	f, err := q.Create("/b")
 	if err != nil {
@@ -50,8 +52,8 @@ func TestQuotaFsRejectsWritePastByteLimit(t *testing.T) {
 		t.Fatalf("write past limit err = %v, want ErrQuotaExceeded", err)
 	}
 	_ = f.Close()
-	if _, b := q.Usage(); b != 10 {
-		t.Fatalf("usage = %d bytes, want 10", b)
+	if _, b := q.Usage(); b != entries+10 {
+		t.Fatalf("usage = %d bytes, want %d", b, entries+10)
 	}
 	// Overwriting existing bytes does not grow the file.
 	if err := afero.WriteFile(q, "/a", []byte("abcd"), 0o644); err != nil {
@@ -60,7 +62,8 @@ func TestQuotaFsRejectsWritePastByteLimit(t *testing.T) {
 }
 
 func TestQuotaFsAppendAndTruncate(t *testing.T) {
-	q := newQuota(t, Limits{MaxBytes: 8}, map[string]string{"/log": "1234"})
+	entry := entryCost("/log")
+	q := newQuota(t, Limits{MaxBytes: entry + 8}, map[string]string{"/log": "1234"})
 
 	f, err := q.OpenFile("/log", os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -76,8 +79,8 @@ func TestQuotaFsAppendAndTruncate(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	if _, b := q.Usage(); b != 2 {
-		t.Fatalf("usage after truncate = %d, want 2", b)
+	if _, b := q.Usage(); b != entry+2 {
+		t.Fatalf("usage after truncate = %d, want %d", b, entry+2)
 	}
 	// O_TRUNC on open refunds the old size.
 	if err := afero.WriteFile(q, "/log", []byte("abcdefgh"), 0o644); err != nil {
@@ -110,15 +113,93 @@ func TestQuotaFsFileLimitAndRefunds(t *testing.T) {
 	if files, _ := q.Usage(); files != 1 {
 		t.Fatalf("files after rename-over = %d, want 1", files)
 	}
-	if err := q.MkdirAll("/d/e", 0o755); err != nil {
+	// Directories count as files, including parents created implicitly.
+	if err := q.MkdirAll("/d/e", 0o755); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("MkdirAll past file limit err = %v, want ErrQuotaExceeded", err)
+	}
+	if err := afero.WriteFile(q, "/d/f", nil, 0o644); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("file in missing dir err = %v, want ErrQuotaExceeded", err)
+	}
+	if ok, _ := afero.DirExists(q, "/d"); ok {
+		t.Fatal("rejected directory was created")
+	}
+	if err := q.Mkdir("/d", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_ = afero.WriteFile(q, "/d/e/f", []byte("z"), 0o644)
 	if err := q.RemoveAll("/d"); err != nil {
 		t.Fatal(err)
 	}
 	if files, _ := q.Usage(); files != 1 {
 		t.Fatalf("files after RemoveAll = %d, want 1", files)
+	}
+}
+
+func TestQuotaFsChargesNamesAndDirectories(t *testing.T) {
+	q := newQuota(t, Limits{MaxBytes: 1 << 20}, nil)
+	long := strings.Repeat("n", 64<<10)
+	var err error
+	for i := 0; i < 100 && err == nil; i++ {
+		if i%2 == 0 {
+			err = q.Mkdir(fmt.Sprintf("/%s%d", long, i), 0o755)
+		} else {
+			err = afero.WriteFile(q, fmt.Sprintf("/%s%d", long, i), nil, 0o644)
+		}
+	}
+	if !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("long empty names err = %v, want ErrQuotaExceeded", err)
+	}
+	if _, b := q.Usage(); b > 1<<20 {
+		t.Fatalf("usage %d bytes exceeds the limit", b)
+	}
+}
+
+// TestQuotaFsUsageMatchesFilesystem checks that incremental accounting
+// agrees with a fresh measurement after creates, renames and removals.
+func TestQuotaFsUsageMatchesFilesystem(t *testing.T) {
+	base := afero.NewMemMapFs()
+	fs, err := Limits{MaxBytes: 1 << 20}.WrapFS(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := fs.(*QuotaFs)
+	check := func(step string) {
+		t.Helper()
+		files, bytes := q.Usage()
+		wantFiles, wantBytes, err := fsUsage(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files != wantFiles || bytes != wantBytes {
+			t.Fatalf("%s: usage = %d files %d bytes, filesystem has %d files %d bytes",
+				step, files, bytes, wantFiles, wantBytes)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(q.MkdirAll("/a/b/c", 0o755))
+	check("mkdir -p")
+	must(afero.WriteFile(q, "/a/b/c/file", []byte("hello"), 0o644))
+	must(afero.WriteFile(q, "/x/y/implicit", []byte("hi"), 0o644))
+	check("create")
+	must(q.Rename("/a", "/a-much-longer-name"))
+	check("rename dir longer")
+	must(q.Rename("/a-much-longer-name/b", "/s"))
+	check("rename dir shorter")
+	must(afero.WriteFile(q, "/t", []byte("old"), 0o644))
+	must(q.Rename("/x/y/implicit", "/t"))
+	check("rename over file")
+	must(q.Remove("/t"))
+	must(q.RemoveAll("/s"))
+	check("remove")
+	must(q.RemoveAll("/x"))
+	must(q.Remove("/a-much-longer-name"))
+	check("remove tree")
+	if files, _ := q.Usage(); files != 0 {
+		t.Fatalf("files after removing everything = %d, want 0", files)
 	}
 }
 

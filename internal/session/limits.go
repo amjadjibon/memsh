@@ -2,7 +2,6 @@ package session
 
 import (
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/spf13/afero"
@@ -61,17 +60,8 @@ func (l Limits) ValidateFS(fs afero.Fs) error {
 	return nil
 }
 
+// fsUsage measures a filesystem the way QuotaFs charges it: every entry
+// counts as a file and costs entryCost bytes plus its content.
 func fsUsage(fs afero.Fs) (files int, bytes int64, err error) {
-	err = afero.Walk(fs, "/", func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if path == "/" || info.IsDir() {
-			return nil
-		}
-		files++
-		bytes += info.Size()
-		return nil
-	})
-	return files, bytes, err
+	return treeUsage(fs, "/")
 }
