@@ -138,9 +138,9 @@ func readLines(ctx context.Context, hc interp.HandlerContext, sc plugins.ShellCo
 	return lines, nil
 }
 
-func headLines(r io.Reader, w io.Writer, n int) error {
+func headLines(r io.Reader, w io.Writer, n int64) error {
 	reader := bufio.NewReader(r)
-	for i := 0; i < n; i++ {
+	for i := int64(0); i < n; i++ {
 		line, err := reader.ReadString('\n')
 		if _, writeErr := io.WriteString(w, line); writeErr != nil {
 			return writeErr
@@ -155,7 +155,7 @@ func headLines(r io.Reader, w io.Writer, n int) error {
 	return nil
 }
 
-func tailLines(r io.Reader, w io.Writer, n int) error {
+func tailLines(r io.Reader, w io.Writer, n int64) error {
 	if n == 0 {
 		return nil
 	}
@@ -168,11 +168,11 @@ func tailLines(r io.Reader, w io.Writer, n int) error {
 			return err
 		}
 		if line != "" {
-			if len(lines) < n {
+			if int64(len(lines)) < n {
 				lines = append(lines, line)
 			} else {
 				lines[next] = line
-				next = (next + 1) % n
+				next = (next + 1) % len(lines)
 			}
 		}
 		if err == io.EOF {

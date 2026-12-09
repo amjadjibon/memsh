@@ -1,103 +1,69 @@
 package native
 
 import (
+	"bufio"
 	"context"
-	"fmt"
 	"io"
-	"strconv"
-	"strings"
 
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
-	"mvdan.cc/sh/v3/interp"
 )
 
 type HeadPlugin struct{}
 
-func (HeadPlugin) Name() string                                 { return "head" }
-func (HeadPlugin) Description() string                          { return "print first lines of a file" }
-func (HeadPlugin) Usage() string                                { return "head [-n N] [-c N] [file]" }
-func (HeadPlugin) Run(ctx context.Context, args []string) error { return runHead(ctx, args) }
+func (HeadPlugin) Name() string        { return "head" }
+func (HeadPlugin) Description() string { return "print the first lines or bytes of files" }
+func (HeadPlugin) Usage() string {
+	return "head [-qv] [-n [-]N] [-c [-]N] [file...]"
+}
+func (HeadPlugin) Run(ctx context.Context, args []string) error {
+	return runHeadTail(ctx, "head", '-', args, emitHead)
+}
 
-func runHead(ctx context.Context, args []string) error {
-	hc := interp.HandlerCtx(ctx)
-	sc := plugins.ShellCtx(ctx)
+var _ plugins.PluginInfo = HeadPlugin{}
 
-	n := 10
-	byteMode := false
-	byteCount := 0
-	var files []string
-
-	for i := 1; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "-n":
-			if i+1 >= len(args) {
-				return fmt.Errorf("head: option requires an argument -- 'n'")
-			}
-			i++
-			v, err := strconv.Atoi(args[i])
-			if err != nil || v < 0 {
-				return fmt.Errorf("head: invalid number of lines: '%s'", args[i])
-			}
-			n = v
-		case strings.HasPrefix(a, "-n"):
-			v, err := strconv.Atoi(a[2:])
-			if err != nil || v < 0 {
-				return fmt.Errorf("head: invalid number of lines: '%s'", a[2:])
-			}
-			n = v
-		case isLegacyCount(a):
-			// Historical "-N" form, e.g. "head -5".
-			n, _ = strconv.Atoi(a[1:])
-		case a == "-c":
-			if i+1 >= len(args) {
-				return fmt.Errorf("head: option requires an argument -- 'c'")
-			}
-			i++
-			byteMode = true
-			v, err := strconv.Atoi(args[i])
-			if err != nil || v < 0 {
-				return fmt.Errorf("head: invalid number of bytes: '%s'", args[i])
-			}
-			byteCount = v
-		case strings.HasPrefix(a, "-c"):
-			byteMode = true
-			v, err := strconv.Atoi(a[2:])
-			if err != nil || v < 0 {
-				return fmt.Errorf("head: invalid number of bytes: '%s'", a[2:])
-			}
-			byteCount = v
-		default:
-			files = append(files, a)
+// emitHead prints the first count lines or bytes, or with a leading "-" all
+// but the last count.
+func emitHead(r io.Reader, w io.Writer, spec *headTailSpec) error {
+	switch {
+	case spec.bytes && spec.signed:
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return err
 		}
-	}
-
-	readHead := func(r io.Reader) error {
-		r = &contextReader{ctx: ctx, r: r}
-		if byteMode {
-			_, err := io.CopyN(hc.Stdout, r, int64(byteCount))
-			if err != nil && err != io.EOF {
-				return err
-			}
+		_, err = w.Write(data[:max(0, int64(len(data))-spec.count)])
+		return err
+	case spec.bytes:
+		_, err := io.CopyN(w, r, spec.count)
+		if err == io.EOF {
 			return nil
 		}
-		return headLines(r, hc.Stdout, n)
+		return err
+	case spec.signed:
+		return headAllButLines(r, w, spec.count)
 	}
+	return headLines(r, w, spec.count)
+}
 
-	if len(files) == 0 {
-		return readHead(hc.Stdin)
-	}
-
-	for _, f := range files {
-		r, err := sc.FS.Open(sc.ResolvePath(f))
-		if err != nil {
-			return fmt.Errorf("head: %s: %w", f, err)
+// headAllButLines prints every line except the last n, holding back only n.
+func headAllButLines(r io.Reader, w io.Writer, n int64) error {
+	br := bufio.NewReader(r)
+	var held []string
+	for {
+		line, err := br.ReadString('\n')
+		if line != "" {
+			held = append(held, line)
+			if int64(len(held)) > n {
+				if _, werr := io.WriteString(w, held[0]); werr != nil {
+					return werr
+				}
+				held = held[1:]
+			}
 		}
-		err = readHead(r)
-		r.Close()
+		if err == io.EOF {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 	}
-	return nil
 }

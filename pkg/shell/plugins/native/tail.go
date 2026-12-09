@@ -1,108 +1,59 @@
 package native
 
 import (
+	"bufio"
 	"context"
-	"fmt"
 	"io"
-	"strconv"
-	"strings"
 
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
-	"mvdan.cc/sh/v3/interp"
 )
 
 type TailPlugin struct{}
 
-func (TailPlugin) Name() string                                 { return "tail" }
-func (TailPlugin) Description() string                          { return "print last lines of a file" }
-func (TailPlugin) Usage() string                                { return "tail [-n N] [-c N] [file]" }
-func (TailPlugin) Run(ctx context.Context, args []string) error { return runTail(ctx, args) }
+func (TailPlugin) Name() string        { return "tail" }
+func (TailPlugin) Description() string { return "print the last lines or bytes of files" }
+func (TailPlugin) Usage() string {
+	return "tail [-qv] [-n [+]N] [-c [+]N] [file...]"
+}
+func (TailPlugin) Run(ctx context.Context, args []string) error {
+	return runHeadTail(ctx, "tail", '+', args, emitTail)
+}
 
-func runTail(ctx context.Context, args []string) error {
-	hc := interp.HandlerCtx(ctx)
-	sc := plugins.ShellCtx(ctx)
+var _ plugins.PluginInfo = TailPlugin{}
 
-	n := 10
-	byteMode := false
-	byteCount := 0
-	var files []string
-
-	for i := 1; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "-n":
-			if i+1 >= len(args) {
-				return fmt.Errorf("tail: option requires an argument -- 'n'")
+// emitTail prints the last count lines or bytes, or with a leading "+"
+// everything from the count'th one on.
+func emitTail(r io.Reader, w io.Writer, spec *headTailSpec) error {
+	skip := max(spec.count-1, 0) // +0 and +1 both start at the beginning
+	switch {
+	case spec.bytes && spec.signed:
+		if _, err := io.CopyN(io.Discard, r, skip); err != nil {
+			if err == io.EOF {
+				return nil
 			}
-			i++
-			v, err := strconv.Atoi(args[i])
-			if err != nil || v < 0 {
-				return fmt.Errorf("tail: invalid number of lines: '%s'", args[i])
-			}
-			n = v
-		case strings.HasPrefix(a, "-n"):
-			v, err := strconv.Atoi(a[2:])
-			if err != nil || v < 0 {
-				return fmt.Errorf("tail: invalid number of lines: '%s'", a[2:])
-			}
-			n = v
-		case isLegacyCount(a):
-			// Historical "-N" form, e.g. "tail -5".
-			n, _ = strconv.Atoi(a[1:])
-		case a == "-c":
-			if i+1 >= len(args) {
-				return fmt.Errorf("tail: option requires an argument -- 'c'")
-			}
-			i++
-			byteMode = true
-			v, err := strconv.Atoi(args[i])
-			if err != nil || v < 0 {
-				return fmt.Errorf("tail: invalid number of bytes: '%s'", args[i])
-			}
-			byteCount = v
-		case strings.HasPrefix(a, "-c"):
-			byteMode = true
-			v, err := strconv.Atoi(a[2:])
-			if err != nil || v < 0 {
-				return fmt.Errorf("tail: invalid number of bytes: '%s'", a[2:])
-			}
-			byteCount = v
-		default:
-			files = append(files, a)
+			return err
 		}
-	}
-
-	readTail := func(r io.Reader) error {
-		r = &contextReader{ctx: ctx, r: r}
-		if byteMode {
-			data, err := io.ReadAll(r)
-			if err != nil {
+		_, err := io.Copy(w, r)
+		return err
+	case spec.bytes:
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(data[max(0, int64(len(data))-spec.count):])
+		return err
+	case spec.signed:
+		br := bufio.NewReader(r)
+		for ; skip > 0; skip-- {
+			if _, err := br.ReadString('\n'); err != nil {
+				if err == io.EOF {
+					return nil
+				}
 				return err
 			}
-			start := len(data) - byteCount
-			if start < 0 {
-				start = 0
-			}
-			_, err = hc.Stdout.Write(data[start:])
-			return err
 		}
-		return tailLines(r, hc.Stdout, n)
+		_, err := io.Copy(w, br)
+		return err
 	}
-
-	if len(files) == 0 {
-		return readTail(hc.Stdin)
-	}
-
-	for _, f := range files {
-		r, err := sc.FS.Open(sc.ResolvePath(f))
-		if err != nil {
-			return fmt.Errorf("tail: %s: %w", f, err)
-		}
-		err = readTail(r)
-		r.Close()
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return tailLines(r, w, spec.count)
 }
