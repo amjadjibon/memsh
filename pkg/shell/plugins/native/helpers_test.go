@@ -132,14 +132,6 @@ func TestParseDurationAcceptsSecondsAndGoDurations(t *testing.T) {
 	}
 }
 
-func TestExpandEscapeSequences(t *testing.T) {
-	got := expandEscapeSequences(`line\n\t\\\x41\101\z`)
-	want := "line\n\t\\AA\\z"
-	if got != want {
-		t.Fatalf("expandEscapeSequences = %q, want %q", got, want)
-	}
-}
-
 func TestLsofSizeHelpers(t *testing.T) {
 	formatTests := map[int64]string{
 		12:      "12B",

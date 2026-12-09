@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
-	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -161,7 +160,7 @@ func (p *printfState) format(sb *strings.Builder, format string, args []string) 
 		case 's':
 			fmt.Fprintf(sb, spec+"s", arg)
 		case 'b':
-			s, stop := expandBackslashArg(arg)
+			s, stop := expandEscapes(arg, escArg)
 			fmt.Fprintf(sb, spec+"s", s)
 			p.stop = stop
 		case 'c':
@@ -236,43 +235,10 @@ func (p *printfState) invalid(arg string) {
 	fmt.Fprintf(p.stderr, "printf: %s: invalid number\n", arg)
 }
 
-// escapes expands backslash escapes in a literal part of the format.
+// escapes expands backslash escapes in a literal part of a format.
 func escapes(s string) string {
-	if !strings.Contains(s, `\`) {
-		return s
-	}
-	// With nil args, expand.Format only expands escapes and leaves %
-	// alone; s has no % here anyway.
-	out, _, err := expand.Format(nil, s, nil)
-	if err != nil {
-		return s
-	}
+	out, _ := expandEscapes(s, escFormat)
 	return out
-}
-
-// expandBackslashArg expands escapes in a %b argument. \c ends all output,
-// and \0NNN is an octal escape, as in echo -e.
-func expandBackslashArg(s string) (string, bool) {
-	stop := false
-	if i := strings.Index(s, `\c`); i >= 0 {
-		s, stop = s[:i], true
-	}
-	// Drop the 0 of \0NNN so expand.Format reads NNN as the octal escape;
-	// a bare \0 stays NUL. Skip over \\ so an escaped backslash is kept.
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		b.WriteByte(s[i])
-		if s[i] != '\\' || i+1 >= len(s) {
-			continue
-		}
-		if s[i+1] == '0' && i+2 < len(s) && s[i+2] >= '0' && s[i+2] <= '7' {
-			i++ // skip the 0
-			continue
-		}
-		b.WriteByte(s[i+1])
-		i++
-	}
-	return escapes(b.String()), stop
 }
 
 var _ plugins.PluginInfo = PrintfPlugin{}
