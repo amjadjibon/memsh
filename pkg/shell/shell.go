@@ -87,7 +87,7 @@ type shellEnviron struct {
 
 func newShellEnviron(env map[string]string, inheritEnv bool) *shellEnviron {
 	// Like bash, UID, EUID and GID are read-only shell variables, not
-	// exported ones; they match what id reports.
+	// exported ones; they match what id reports. HOME is the virtual root.
 	id := func(v string) expand.Variable {
 		return expand.Variable{Set: true, ReadOnly: true, Kind: expand.String, Str: v}
 	}
@@ -95,16 +95,24 @@ func newShellEnviron(env map[string]string, inheritEnv bool) *shellEnviron {
 		"UID":  id(native.VirtualUID),
 		"EUID": id(native.VirtualUID),
 		"GID":  id(native.VirtualGID),
+		"HOME": {Set: true, Exported: true, Kind: expand.String, Str: "/"},
 	}
-	var parent expand.Environ
+	var inherited []string
 	if inheritEnv {
-		parent = expand.ListEnviron(os.Environ()...)
-	} else {
-		parent = expand.ListEnviron()
-		defaults["HOME"] = expand.Variable{Set: true, Exported: true, Kind: expand.String, Str: "/"}
+		for _, kv := range os.Environ() {
+			name, _, _ := strings.Cut(kv, "=")
+			if !hostPathVars[name] {
+				inherited = append(inherited, kv)
+			}
+		}
 	}
-	return &shellEnviron{env: env, parent: parent, defaults: defaults}
+	return &shellEnviron{env: env, parent: expand.ListEnviron(inherited...), defaults: defaults}
 }
+
+// hostPathVars name host directories, which mean nothing in the virtual
+// filesystem: inherited, they made "cd ~" and "cd -" fail. The shell sets
+// PWD and OLDPWD itself and HOME defaults to "/".
+var hostPathVars = map[string]bool{"HOME": true, "PWD": true, "OLDPWD": true}
 
 func (e *shellEnviron) Get(name string) expand.Variable {
 	if v, ok := e.env[name]; ok {

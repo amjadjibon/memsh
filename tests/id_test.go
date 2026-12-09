@@ -107,3 +107,24 @@ func TestShellIdentityVariablesAreVirtual(t *testing.T) {
 		t.Fatal("assigning UID succeeded, want a readonly error")
 	}
 }
+
+// An inherited host environment keeps its other variables, but not the
+// host directories in HOME, PWD and OLDPWD: "cd ~" and "cd -" must work in
+// the virtual filesystem.
+func TestInheritedEnvDropsHostDirectories(t *testing.T) {
+	t.Setenv("HOME", "/host/home/someone")
+	t.Setenv("OLDPWD", "/host/previous")
+	t.Setenv("MEMSH_TEST_INHERITED", "kept")
+	fs := afero.NewMemMapFs()
+	_ = fs.MkdirAll("/a", 0o755)
+
+	var buf strings.Builder
+	s := NewTestShell(t, &buf, shell.WithFS(fs), shell.WithInheritEnv(true))
+	script := `echo "$HOME|$OLDPWD|$MEMSH_TEST_INHERITED"; cd /a && cd ~ && pwd && cd - >/dev/null && pwd`
+	if err := s.Run(context.Background(), script); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, want := buf.String(), "/||kept\n/\n/a\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
