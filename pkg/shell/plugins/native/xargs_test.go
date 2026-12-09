@@ -23,24 +23,29 @@ func TestXargsRunsCommandWithStdinItems(t *testing.T) {
 	}
 }
 
-func TestXargsEmptyStdinDoesNothing(t *testing.T) {
+// As in GNU xargs, empty input still runs the command once unless -r.
+func TestXargsEmptyStdinRunsOnceUnlessR(t *testing.T) {
 	ctx := context.Background()
 	var buf strings.Builder
 	s := tests.NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
-	if err := s.Run(ctx, `printf '' | xargs echo`); err != nil {
+	if err := s.Run(ctx, `printf '' | xargs echo; printf '' | xargs -r echo never`); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := buf.String(); got != "" {
-		t.Fatalf("output = %q, want empty", got)
+	if got := buf.String(); got != "\n" {
+		t.Fatalf("output = %q, want one empty line", got)
 	}
 }
 
-func TestXargsMissingCommand(t *testing.T) {
+// With no command, xargs runs echo.
+func TestXargsDefaultsToEcho(t *testing.T) {
 	ctx := context.Background()
 	var buf strings.Builder
 	s := tests.NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
-	if err := s.Run(ctx, `xargs`); err == nil {
-		t.Fatal("expected error for missing command")
+	if err := s.Run(ctx, `echo a b | xargs`); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := buf.String(); got != "a b\n" {
+		t.Fatalf("output = %q, want a b", got)
 	}
 }
 

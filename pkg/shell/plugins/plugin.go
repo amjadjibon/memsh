@@ -4,10 +4,15 @@ package plugins
 
 import (
 	"context"
+	"errors"
 	"net"
 
 	"github.com/spf13/afero"
 )
+
+// ErrCommandNotFound is wrapped by the error for a command name that matches
+// no builtin, plugin or (when allowed) host command.
+var ErrCommandNotFound = errors.New("command not found")
 
 // Plugin is the interface for registering native Go commands with memsh.
 //
@@ -67,7 +72,9 @@ type ShellContext struct {
 	SetCwd func(path string) error
 	// Run executes a script in the current shell.
 	Run func(ctx context.Context, script string) error
-	// Exec executes a command argv through the shell command resolver.
+	// Exec executes a command argv through the shell command resolver. It
+	// returns the command's own error unreported (wrapping ErrCommandNotFound
+	// when nothing is named args[0]), so the caller decides how to report it.
 	Exec func(ctx context.Context, args []string) error
 	// Exit requests shell termination.
 	Exit func() error

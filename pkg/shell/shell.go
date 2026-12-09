@@ -290,10 +290,6 @@ const (
 	exitBrokenPipe      = 141
 )
 
-// errCommandNotFound marks a command name that resolves to nothing, so it
-// gets bash's 127 status instead of the generic failure status.
-var errCommandNotFound = errors.New("command not found")
-
 func (s *Shell) execHandler(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	run := s.dispatch(next)
 	return func(ctx context.Context, args []string) error {
@@ -320,7 +316,7 @@ func commandStatus(ctx context.Context, err error) error {
 	}
 	fmt.Fprintf(interp.HandlerCtx(ctx).Stderr, "memsh: %v\n", err)
 	status := interp.ExitStatus(exitCommandFailed)
-	if errors.Is(err, errCommandNotFound) {
+	if errors.Is(err, plugins.ErrCommandNotFound) {
 		status = exitCommandNotFound
 	}
 	return &CommandError{Err: err, Status: status}
@@ -418,9 +414,9 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		}
 		if isGatedInterpreter(args[0]) {
 			return fmt.Errorf("%s: disabled by default because it can reach the host OS; "+
-				"enable with --unsafe-interpreters (memsh) or WithUnsafeInterpreters(true) (library): %w", args[0], errCommandNotFound)
+				"enable with --unsafe-interpreters (memsh) or WithUnsafeInterpreters(true) (library): %w", args[0], plugins.ErrCommandNotFound)
 		}
-		return fmt.Errorf("%s: %w", args[0], errCommandNotFound)
+		return fmt.Errorf("%s: %w", args[0], plugins.ErrCommandNotFound)
 	}
 }
 
@@ -429,7 +425,7 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 // calling plugin decides how to report it.
 func (s *Shell) execArgs(ctx context.Context, args []string) error {
 	notFound := func(_ context.Context, args []string) error {
-		return fmt.Errorf("%s: %w", args[0], errCommandNotFound)
+		return fmt.Errorf("%s: %w", args[0], plugins.ErrCommandNotFound)
 	}
 	return s.dispatch(notFound)(ctx, args)
 }
