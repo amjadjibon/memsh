@@ -1,12 +1,14 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/amjadjibon/memsh/pkg/shell"
 	"github.com/spf13/afero"
 )
 
@@ -217,5 +219,41 @@ func TestLimitedBuffer(t *testing.T) {
 	b.Reset()
 	if b.String() != "" {
 		t.Fatal("Reset did not clear")
+	}
+}
+
+// A write the quota refuses fails the command, whether the command reports
+// write errors itself (cat) or ignores them (seq, the echo builtin).
+func TestQuotaRefusedRedirectFailsCommand(t *testing.T) {
+	base := afero.NewMemMapFs()
+	fs, err := Limits{MaxBytes: entryCost("/out") + 3}.WrapFS(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	s, err := shell.New(shell.WithFS(fs), shell.WithStdIO(strings.NewReader(""), &out, &out),
+		shell.WithWASMEnabled(false), shell.WithInheritEnv(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	script := `echo hello > /out; echo "rc=$?" >&2
+seq 1 100 > /out; echo "rc=$?" >&2
+{ echo a; echo bcd; } > /out; echo "rc=$?" >&2
+echo ok > /out; echo "rc=$?" >&2`
+	if err := s.Run(context.Background(), script); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var rcs []string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "rc=") {
+			rcs = append(rcs, line)
+		}
+	}
+	if got := strings.Join(rcs, " "); got != "rc=1 rc=1 rc=1 rc=0" {
+		t.Fatalf("statuses = %q, want rc=1 rc=1 rc=1 rc=0\n%s", got, out.String())
+	}
+	if !strings.Contains(out.String(), "echo: write /out: "+ErrQuotaExceeded.Error()) {
+		t.Fatalf("missing echo write error in %q", out.String())
 	}
 }

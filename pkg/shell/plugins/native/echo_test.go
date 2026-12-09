@@ -11,10 +11,8 @@ import (
 	"github.com/amjadjibon/memsh/tests"
 )
 
-// A literal leading "echo" is a recognized builtin name in mvdan.cc/sh's
-// runner and is always handled by its own case "echo" implementation, never
-// reaching EchoPlugin.Run. It only reaches our plugin when invoked
-// dynamically, e.g. as the target command of "xargs".
+// A literal "echo" is routed to EchoPlugin by the shell's call handler; xargs
+// reaches it through the exec handler instead.
 
 func TestEchoPluginViaXargsCombinedFlags(t *testing.T) {
 	ctx := context.Background()

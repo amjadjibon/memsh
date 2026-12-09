@@ -275,9 +275,10 @@ func (s *Shell) Close() error {
 }
 
 // pluginBuiltins are mvdan.cc/sh builtins that memsh replaces with its own
-// plugin of the same name: printf is more complete, and mvdan's pwd -P
-// resolves the path against the host filesystem.
-var pluginBuiltins = map[string]bool{"printf": true, "pwd": true}
+// plugin of the same name: printf is more complete, mvdan's pwd -P resolves
+// the path against the host filesystem, and mvdan's echo ignores write
+// errors, so "echo x > f" succeeded when the session quota refused it.
+var pluginBuiltins = map[string]bool{"echo": true, "printf": true, "pwd": true}
 
 // pluginCallPrefix marks a call rewritten by callHandler. A shell word cannot
 // contain a NUL byte, so no script can name such a command itself.
@@ -363,8 +364,49 @@ const (
 func (s *Shell) execHandler(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	run := s.dispatch(next)
 	return func(ctx context.Context, args []string) error {
-		return commandStatus(ctx, args, run(ctx, args))
+		hc := interp.HandlerCtx(ctx)
+		var out *outputRecorder
+		if _, isFile := hc.Stdout.(*os.File); !isFile && hc.Stdout != nil {
+			out = &outputRecorder{w: hc.Stdout}
+			hc.Stdout = out
+			ctx = interp.WithHandlerContext(ctx, hc)
+		}
+		err := run(ctx, args)
+		if err == nil && out != nil {
+			err = out.Err()
+		}
+		return commandStatus(ctx, args, err)
 	}
+}
+
+// outputRecorder keeps the first error writing a command's stdout. Many
+// commands ignore the result of fmt.Fprint, so without it "seq 1 9 > f" would
+// exit 0 even when the session quota refused the write; bash reports such a
+// failure ("echo: write error") with status 1. Host files and pipes are not
+// wrapped, so terminal detection on *os.File keeps working, and a command
+// writing to a closed host pipe already gets EPIPE back.
+type outputRecorder struct {
+	w   io.Writer
+	mu  sync.Mutex
+	err error
+}
+
+func (o *outputRecorder) Write(p []byte) (int, error) {
+	n, err := o.w.Write(p)
+	if err != nil {
+		o.mu.Lock()
+		if o.err == nil {
+			o.err = err
+		}
+		o.mu.Unlock()
+	}
+	return n, err
+}
+
+func (o *outputRecorder) Err() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.err
 }
 
 // commandStatus turns a command's error into the exit status bash would give
