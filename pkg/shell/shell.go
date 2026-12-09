@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/amjadjibon/memsh/pkg/network"
@@ -57,6 +58,7 @@ type Shell struct {
 	compiled map[string]wazero.CompiledModule
 
 	aliases     map[string]string
+	aliasMu     sync.Mutex // calls run concurrently under & and process substitution
 	sourceDepth int
 	realCwd     string
 	startCwd    string // virtual cwd the runner was started in (see virtualDir)
@@ -265,17 +267,27 @@ var pluginBuiltins = map[string]bool{"printf": true}
 // contain a NUL byte, so no script can name such a command itself.
 const pluginCallPrefix = "\x00plugin:"
 
-// callHandler sends calls of a builtin listed in pluginBuiltins to its plugin:
+// callHandler sends calls of a builtin listed in pluginBuiltins to its plugin,
+// and type and command -v/-V to memsh's own versions (see typecmd.go):
 // mvdan.cc/sh runs its own builtins without consulting the exec handler, so
 // the name is rewritten for dispatch to map back. A shell function of that
-// name still wins, as in bash.
+// name still wins, as in bash. alias and unalias are also mirrored.
 func (s *Shell) callHandler(_ context.Context, args []string) ([]string, error) {
 	name := args[0]
-	if !pluginBuiltins[name] || s.runner.Funcs[name] != nil {
+	if s.runner.Funcs[name] != nil {
 		return args, nil
 	}
-	if _, ok := s.builtins[name]; !ok { // disabled by configuration
+	switch {
+	case name == "alias" || name == "unalias":
+		s.trackAliases(args)
 		return args, nil
+	case name == "type" || name == "command" && isCommandQuery(args):
+	case !pluginBuiltins[name]:
+		return args, nil
+	default:
+		if _, ok := s.builtins[name]; !ok { // disabled by configuration
+			return args, nil
+		}
 	}
 	rewritten := make([]string, len(args))
 	copy(rewritten, args)
@@ -366,6 +378,12 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		}
 		if name, ok := strings.CutPrefix(args[0], pluginCallPrefix); ok {
 			args = append([]string{name}, args[1:]...)
+			switch name {
+			case "type":
+				return s.runType(ctx, args)
+			case "command":
+				return s.runCommandQuery(ctx, args)
+			}
 		}
 
 		// Resolve against the directory this command runs in (after any cd
@@ -400,8 +418,7 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			Exec:        s.execArgs,
 			Exit:        func() error { return ErrExit },
 			AliasLookup: func(name string) (string, bool) {
-				v, ok := s.aliases[name]
-				return v, ok
+				return s.lookupAlias(name)
 			},
 			CommandInfo:  s.commandInfo,
 			CommandNames: s.Commands,

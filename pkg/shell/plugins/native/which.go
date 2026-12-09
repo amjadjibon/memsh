@@ -21,6 +21,7 @@ func runWhich(ctx context.Context, args []string) error {
 	if len(args) < 2 {
 		return nil
 	}
+	missing := false
 	for _, name := range args[1:] {
 		if v, ok := sc.AliasLookup(name); ok {
 			fmt.Fprintf(hc.Stdout, "%s: aliased to %s\n", name, v)
@@ -30,7 +31,11 @@ func runWhich(ctx context.Context, args []string) error {
 			fmt.Fprintf(hc.Stdout, "%s: %s\n", name, info.Kind)
 			continue
 		}
-		fmt.Fprintf(hc.Stdout, "%s: not found\n", name)
+		fmt.Fprintf(hc.Stderr, "%s: not found\n", name)
+		missing = true
+	}
+	if missing {
+		return interp.ExitStatus(1) // like GNU which, for "which x >/dev/null && ..."
 	}
 	return nil
 }

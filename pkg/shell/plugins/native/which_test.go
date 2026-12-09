@@ -27,8 +27,8 @@ func TestWhichUnknownCommand(t *testing.T) {
 	ctx := context.Background()
 	var buf strings.Builder
 	s := tests.NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
-	if err := s.Run(ctx, `which nosuchcmd`); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err := s.Run(ctx, `which nosuchcmd`); err == nil {
+		t.Fatal("want a non-zero status for an unknown command")
 	}
 	if !strings.Contains(buf.String(), "not found") {
 		t.Fatalf("output = %q, want not found message", buf.String())
