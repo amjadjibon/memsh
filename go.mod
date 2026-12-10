@@ -7,7 +7,7 @@ require (
 	github.com/amjadjibon/calc-go v0.1.0
 	github.com/benhoyt/goawk v1.33.0
 	github.com/chzyer/readline v1.5.1
-	github.com/dop251/goja v0.0.0-20260826204918-8f1c0696a37b
+	github.com/dop251/goja v0.0.0-20261209232028-59046cd90c27
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/go-git/go-billy/v5 v5.9.2
 	github.com/go-git/go-git/v5 v5.19.4
@@ -35,7 +35,7 @@ require (
 	github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/cyphar/filepath-securejoin v0.7.0 // indirect
-	github.com/dlclark/regexp2/v2 v2.7.1 // indirect
+	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
 	github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376 // indirect
