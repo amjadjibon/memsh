@@ -13,7 +13,7 @@ require (
 	github.com/go-git/go-git/v5 v5.19.4
 	github.com/google/uuid v1.6.0
 	github.com/itchyny/gojq v0.12.20
-	github.com/modelcontextprotocol/go-sdk v1.7.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/mvm-sh/mvm v0.5.0
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/spf13/afero v1.16.1
