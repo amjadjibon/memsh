@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,7 +16,7 @@ type LsPlugin struct{}
 
 func (LsPlugin) Name() string                                 { return "ls" }
 func (LsPlugin) Description() string                          { return "list directory contents" }
-func (LsPlugin) Usage() string                                { return "ls [-l] [-a] [-R] [path]" }
+func (LsPlugin) Usage() string                                { return "ls [-l] [-a] [-R] [path]..." }
 func (LsPlugin) Run(ctx context.Context, args []string) error { return runLs(ctx, args) }
 
 func runLs(ctx context.Context, args []string) error {
@@ -63,78 +64,100 @@ func runLs(ctx context.Context, args []string) error {
 		}
 	}
 	if len(targets) == 0 {
-		targets = []string{sc.Cwd}
+		targets = []string{"."}
 	}
-	var listOne func(string) error
-	listOne = func(target string) error {
-		absPath := sc.ResolvePath(target)
-		f, err := sc.FS.Open(absPath)
+
+	entry := func(name string, info os.FileInfo) {
+		if longFormat && info != nil {
+			fmt.Fprintf(hc.Stdout, "%s  %8d  %s  %s\n", modeString(info.Mode()), info.Size(), info.ModTime().Format("Jan 02 15:04"), name)
+		} else {
+			fmt.Fprintln(hc.Stdout, name)
+		}
+	}
+
+	// Like GNU ls: report each missing operand and go on, exiting 2 if any
+	// could not be listed; print the files named as operands first, as
+	// given, then each directory, headed by its name when there is more than
+	// one operand or -R.
+	failed := false
+	type operand struct {
+		name string
+		info os.FileInfo
+	}
+	var files, dirs []operand
+	for _, target := range targets {
+		info, err := sc.FS.Stat(sc.ResolvePath(target))
 		if err != nil {
-			return fmt.Errorf("ls: cannot access '%s': %s", target, fsErrText(err))
+			fmt.Fprintf(hc.Stderr, "ls: cannot access '%s': %s\n", target, fsErrText(err))
+			failed = true
+			continue
 		}
-		defer f.Close()
-		info, err := f.Stat()
+		if info.IsDir() {
+			dirs = append(dirs, operand{target, info})
+		} else {
+			files = append(files, operand{target, info})
+		}
+	}
+	byName := func(ops []operand) {
+		sort.SliceStable(ops, func(i, j int) bool { return ops[i].name < ops[j].name })
+	}
+	byName(files)
+	byName(dirs)
+	for _, f := range files {
+		entry(f.name, f.info)
+	}
+
+	headers := len(targets) > 1 || recursive
+	printed := len(files) > 0
+	var listDir func(dir string)
+	listDir = func(dir string) {
+		if printed {
+			fmt.Fprintln(hc.Stdout)
+		}
+		printed = true
+		if headers {
+			fmt.Fprintf(hc.Stdout, "%s:\n", dir)
+		}
+		absDir := sc.ResolvePath(dir)
+		f, err := sc.FS.Open(absDir)
 		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			if longFormat {
-				fmt.Fprintf(hc.Stdout, "%s  %8d  %s  %s\n", modeString(info.Mode()), info.Size(), info.ModTime().Format("Jan 02 15:04"), filepath.Base(target))
-			} else {
-				fmt.Fprintln(hc.Stdout, filepath.Base(target))
-			}
-			return nil
-		}
-		if recursive {
-			fmt.Fprintf(hc.Stdout, "%s:\n", target)
+			fmt.Fprintf(hc.Stderr, "ls: cannot open directory '%s': %s\n", dir, fsErrText(err))
+			failed = true
+			return
 		}
 		names, err := f.Readdirnames(-1)
+		f.Close()
 		if err != nil {
-			return err
+			fmt.Fprintf(hc.Stderr, "ls: reading directory '%s': %s\n", dir, fsErrText(err))
+			failed = true
+			return
 		}
 		sort.Strings(names)
+		var subdirs []string
 		for _, name := range names {
 			if !showAll && strings.HasPrefix(name, ".") {
 				continue
 			}
-			if longFormat {
-				childPath := filepath.Join(absPath, name)
-				ci, err := sc.FS.Stat(childPath)
-				if err != nil {
-					ci = nil
-				}
-				if ci != nil {
-					fmt.Fprintf(hc.Stdout, "%s  %8d  %s  %s\n", modeString(ci.Mode()), ci.Size(), ci.ModTime().Format("Jan 02 15:04"), name)
-				} else {
-					fmt.Fprintln(hc.Stdout, name)
-				}
+			info, err := sc.FS.Stat(filepath.Join(absDir, name))
+			if err != nil {
+				info = nil
+			}
+			entry(name, info)
+			if recursive && info != nil && info.IsDir() {
+				subdirs = append(subdirs, name)
+			}
+		}
+		for _, name := range subdirs {
+			// "." lists as "./b", and "a/" as "a/b", as in GNU ls.
+			if strings.HasSuffix(dir, "/") {
+				listDir(dir + name)
 			} else {
-				fmt.Fprintln(hc.Stdout, name)
+				listDir(dir + "/" + name)
 			}
 		}
-		if recursive {
-			for _, name := range names {
-				if !showAll && strings.HasPrefix(name, ".") {
-					continue
-				}
-				childPath := filepath.Join(absPath, name)
-				ci, err := sc.FS.Stat(childPath)
-				if err == nil && ci.IsDir() {
-					fmt.Fprintln(hc.Stdout)
-					_ = listOne(filepath.Join(target, name))
-				}
-			}
-		}
-		return nil
 	}
-	// Like GNU ls, report each missing operand and go on to the rest,
-	// exiting 2 if any could not be listed.
-	failed := false
-	for _, target := range targets {
-		if err := listOne(target); err != nil {
-			fmt.Fprintln(hc.Stderr, err)
-			failed = true
-		}
+	for _, d := range dirs {
+		listDir(d.name)
 	}
 	if failed {
 		return interp.ExitStatus(2)

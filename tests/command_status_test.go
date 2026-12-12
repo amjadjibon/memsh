@@ -21,7 +21,7 @@ func TestFailingCommandSetsStatusAndContinues(t *testing.T) {
 		{"or fallback", `ls /nope || echo fallback`, "ls: cannot access '/nope': No such file or directory\nfallback"},
 		{"if else", `if cat /nope 2>/dev/null; then echo y; else echo n; fi`, "n"},
 		{"status 1", `cat /nope 2>/dev/null; echo rc=$?`, "rc=1"},
-		{"ls goes on, status 2", `mkdir /d; ls /nope /d 2>/dev/null; echo rc=$?`, "rc=2"},
+		{"ls goes on, status 2", `mkdir /d; ls /nope /d 2>/dev/null; echo rc=$?`, "/d:\nrc=2"},
 		{"not found 127", `nosuchcmd; echo rc=$?`, "memsh: nosuchcmd: command not found\nrc=127"},
 		{"name added when missing", `echo '{' > /bad.json; jq . /bad.json 2>&1 | grep -c '^jq: '`, "1"},
 		{"name not doubled", "sed k 2>&1", "sed: -e expression #1, char 1: unknown command: `k'"},
