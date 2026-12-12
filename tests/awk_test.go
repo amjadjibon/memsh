@@ -114,3 +114,31 @@ missing=1
 		t.Fatal("awk created /dev/null in the virtual FS")
 	}
 }
+
+// awk takes -F, -f and -v before the program, attached or separate, with
+// "--" ending them; -v values have their escapes processed and -Ft is a tab.
+func TestAwkOptions(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	afero.WriteFile(fs, "/in", []byte("a:b\tc\n"), 0o644)
+	afero.WriteFile(fs, "/p1", []byte("BEGIN { x = 1 }\n"), 0o644)
+	afero.WriteFile(fs, "/p2", []byte("END { print \"x=\" x, \"y=\" y }\n"), 0o644)
+	var buf strings.Builder
+	s := NewTestShell(t, &buf, shell.WithFS(fs))
+
+	script := `awk -v y=7 'BEGIN { print y }'
+awk -vy=8 'BEGIN { print y }'
+awk -v 'y=a\tb' 'BEGIN { print y }'
+awk -F: '{ print $2 }' /in
+awk -F : '{ print $1 }' /in
+awk -Ft '{ print $2 }' /in
+awk -f /p1 -f /p2 -v y=2 /in
+awk -- '{ print "dd", $1 }' /in
+awk -q 'BEGIN {}' 2>/dev/null; echo "badopt=$?"
+awk -v novalue 'BEGIN {}' 2>/dev/null; echo "badv=$?"
+awk 2>/dev/null; echo "noprog=$?"`
+	_ = s.Run(context.Background(), script)
+	want := "7\n8\na\tb\nb\tc\na\nc\nx=1 y=2\ndd a:b\nbadopt=1\nbadv=1\nnoprog=1\n"
+	if got := buf.String(); got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}

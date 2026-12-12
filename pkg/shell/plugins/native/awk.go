@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	gawkinterp "github.com/benhoyt/goawk/interp"
+	"github.com/benhoyt/goawk/lexer"
 	"github.com/benhoyt/goawk/parser"
 	"github.com/spf13/afero"
 	"mvdan.cc/sh/v3/expand"
@@ -19,63 +20,87 @@ import (
 
 // AwkPlugin runs awk programs via the goawk interpreter.
 //
-//	awk '<program>' [file...]
-//	awk -f <progfile> [file...]
+//	awk [-F fs] [-v var=value]... 'program' [file | var=value]...
+//	awk [-F fs] [-v var=value]... -f progfile... [file | var=value]...
 type AwkPlugin struct{}
 
 func (AwkPlugin) Name() string        { return "awk" }
 func (AwkPlugin) Description() string { return "pattern scanning and processing language" }
-func (AwkPlugin) Usage() string       { return "awk '<prog>' [file...]\n       awk -f <progfile> [file...]" }
+func (AwkPlugin) Usage() string {
+	return "awk [-F fs] [-v var=value]... 'prog' [file | var=value]...\n" +
+		"       awk [-F fs] [-v var=value]... -f progfile... [file | var=value]..."
+}
 
 func (AwkPlugin) Run(ctx context.Context, args []string) error {
 	hc := interp.HandlerCtx(ctx)
 	sc := plugins.ShellCtx(ctx)
 
-	var progSrc string
-	var files []string
-	var fieldSep string
-
-	for i := 1; i < len(args); i++ {
-		switch args[i] {
-		case "-f":
+	// Options come before the program; anything after it, even "-x", is an
+	// operand. Each option takes a value, attached ("-F:") or separate.
+	var progFiles []string
+	var vars []string // name, value pairs for goawk's Config.Vars
+	i := 1
+	for ; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			i++
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			break
+		}
+		opt, val := arg[1], arg[2:]
+		if !strings.ContainsRune("Ffv", rune(opt)) {
+			return fmt.Errorf("invalid option -- '%s'", arg[1:])
+		}
+		if val == "" {
 			if i+1 >= len(args) {
-				return fmt.Errorf("awk: -f requires a file argument")
+				return fmt.Errorf("option requires an argument -- '%c'", opt)
 			}
 			i++
-			data, err := afero.ReadFile(sc.FS, sc.ResolvePath(args[i]))
-			if err != nil {
-				return fmt.Errorf("awk: cannot read program file '%s': %v", args[i], err)
+			val = args[i]
+		}
+		switch opt {
+		case 'F':
+			if val == "t" { // as in gawk and BWK awk
+				val = "\t"
 			}
-			progSrc = string(data)
-		case "-F":
-			if i+1 >= len(args) {
-				return fmt.Errorf("awk: -F requires an argument")
+			vars = append(vars, "FS", val)
+		case 'f':
+			progFiles = append(progFiles, val)
+		case 'v':
+			name, value, ok := strings.Cut(val, "=")
+			if !ok {
+				return fmt.Errorf("-v %q: not in var=value form", val)
 			}
-			i++
-			fieldSep = args[i]
-		default:
-			// Handle -F<delim> form (e.g., -F:, -F,)
-			if len(args[i]) > 2 && args[i][:2] == "-F" {
-				fieldSep = args[i][2:]
-			} else if progSrc == "" {
-				progSrc = args[i]
-			} else {
-				files = append(files, args[i])
+			// -v values have their escapes processed, like var=value operands.
+			if unescaped, err := lexer.Unescape(value); err == nil {
+				value = unescaped
 			}
+			vars = append(vars, name, value)
 		}
 	}
 
-	if progSrc == "" {
-		return fmt.Errorf("awk: missing program")
+	var progSrc string
+	if len(progFiles) > 0 {
+		var src strings.Builder
+		for _, f := range progFiles {
+			data, err := afero.ReadFile(sc.FS, sc.ResolvePath(f))
+			if err != nil {
+				return fmt.Errorf("cannot read program file '%s': %v", f, err)
+			}
+			src.Write(data)
+			src.WriteByte('\n')
+		}
+		progSrc = src.String()
+	} else {
+		if i >= len(args) {
+			return fmt.Errorf("missing program")
+		}
+		progSrc = args[i]
+		i++
 	}
-
-	// If -F was specified, prepend a BEGIN block to set FS
-	if fieldSep != "" {
-		// Escape special characters in fieldSep for awk string
-		escapedFS := strings.ReplaceAll(fieldSep, "\\", "\\\\")
-		escapedFS = strings.ReplaceAll(escapedFS, "\"", "\\\"")
-		progSrc = "BEGIN{FS=\"" + escapedFS + "\"}" + progSrc
-	}
+	files := args[i:]
 
 	prog, err := parser.ParseProgram([]byte(progSrc), nil)
 	if err != nil {
@@ -96,6 +121,7 @@ func (AwkPlugin) Run(ctx context.Context, args []string) error {
 		Output:     hc.Stdout,
 		Error:      hc.Stderr,
 		Args:       files,
+		Vars:       vars,
 		NoExec:     true,
 		FileSystem: fsys,
 		Environ:    awkEnviron(hc.Env),
