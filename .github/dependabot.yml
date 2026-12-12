@@ -1,0 +1,24 @@
+version: 2
+updates:
+  # Go modules: one weekly pull request for minor and patch updates; a new
+  # major version gets its own. Security updates are not grouped or delayed.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-modules:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "chore(deps)"
+
+  # Actions used by the workflows, in one weekly pull request.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"
