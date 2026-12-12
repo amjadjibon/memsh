@@ -65,3 +65,52 @@ func TestAwk(t *testing.T) {
 		}
 	})
 }
+
+// awk opens files itself, through the virtual FS: operands (with FILENAME
+// and FNR per file, var=value assignments and "-" for stdin), getline <file,
+// and print >file / >>file, all relative to the command's directory.
+func TestAwkFiles(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	afero.WriteFile(fs, "/d/f1", []byte("a\nb\n"), 0o644)
+	afero.WriteFile(fs, "/d/f2", []byte("c\n"), 0o644)
+	var buf strings.Builder
+	s := NewTestShell(t, &buf, shell.WithFS(fs))
+
+	script := `cd /d
+awk '{ print FILENAME, FNR, NR }' f1 ../d/f2
+awk '{ print x, $0 }' x=1 f2
+echo z | awk '{ print }' f2 -
+awk '{ print > "out" }' f1; awk 'BEGIN { print "more" >> "out" }'; cat out
+awk 'BEGIN { while ((getline line < "f1") > 0) print "got", line; print (getline line < "nope") }'
+awk '{ print "procsub", $0 }' <(echo p)
+awk 'BEGIN { print "gone" > "/dev/null" }'
+awk '{ print }' nope; echo "missing=$?"`
+	_ = s.Run(context.Background(), script)
+	want := `f1 1 1
+f1 2 2
+../d/f2 1 3
+1 c
+c
+z
+a
+b
+more
+got a
+got b
+-1
+procsub p
+missing=1
+`
+	got := buf.String()
+	if i := strings.Index(got, "awk: "); i >= 0 {
+		// The missing-file message comes from goawk; only its presence matters.
+		end := strings.IndexByte(got[i:], '\n')
+		got = got[:i] + got[i+end+1:]
+	}
+	if got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+	if ok, _ := afero.Exists(fs, "/dev/null"); ok {
+		t.Fatal("awk created /dev/null in the virtual FS")
+	}
+}

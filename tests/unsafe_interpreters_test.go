@@ -121,9 +121,10 @@ func TestDefaultShellCannotReachHostOS(t *testing.T) {
 	}
 }
 
-// TestAwkCannotReachHostOS pins goawk's host-facing features off: system(),
-// command pipes, file redirection and getline from files all bypass the
-// virtual FS, and ENVIRON would otherwise come from os.Environ().
+// TestAwkCannotReachHostOS pins goawk's host-facing features off or onto the
+// virtual FS: system() and command pipes are disabled, file redirection and
+// getline from files go through sc.FS instead of the host's filesystem, and
+// ENVIRON would otherwise come from os.Environ().
 func TestAwkCannotReachHostOS(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "escaped.txt")
 	t.Setenv("MEMSH_HOST_ONLY_SECRET", "leaked")
@@ -138,10 +139,16 @@ func TestAwkCannotReachHostOS(t *testing.T) {
 	for name, script := range scripts {
 		t.Run(name, func(t *testing.T) {
 			var buf strings.Builder
-			s := NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
+			vfs := afero.NewMemMapFs()
+			s := NewTestShell(t, &buf, shell.WithFS(vfs))
 			_ = s.Run(context.Background(), script)
 			if _, err := os.Stat(marker); err == nil {
 				t.Fatalf("SANDBOX ESCAPE: awk %s created %s (output %q)", name, marker, buf.String())
+			}
+			if strings.HasPrefix(name, "print ") {
+				if ok, _ := afero.Exists(vfs, marker); !ok {
+					t.Fatalf("awk %s did not write %s in the virtual FS (output %q)", name, marker, buf.String())
+				}
 			}
 		})
 	}

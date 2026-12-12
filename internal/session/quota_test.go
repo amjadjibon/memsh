@@ -240,6 +240,7 @@ func TestQuotaRefusedRedirectFailsCommand(t *testing.T) {
 	script := `echo hello > /out; echo "rc=$?" >&2
 seq 1 100 > /out; echo "rc=$?" >&2
 { echo a; echo bcd; } > /out; echo "rc=$?" >&2
+awk 'BEGIN { print "hello" > "/out" }'; echo "rc=$?" >&2
 echo ok > /out; echo "rc=$?" >&2`
 	if err := s.Run(context.Background(), script); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -250,8 +251,11 @@ echo ok > /out; echo "rc=$?" >&2`
 			rcs = append(rcs, line)
 		}
 	}
-	if got := strings.Join(rcs, " "); got != "rc=1 rc=1 rc=1 rc=0" {
-		t.Fatalf("statuses = %q, want rc=1 rc=1 rc=1 rc=0\n%s", got, out.String())
+	if got := strings.Join(rcs, " "); got != "rc=1 rc=1 rc=1 rc=1 rc=0" {
+		t.Fatalf("statuses = %q, want rc=1 rc=1 rc=1 rc=1 rc=0\n%s", got, out.String())
+	}
+	if !strings.Contains(out.String(), "awk: write /out: "+ErrQuotaExceeded.Error()) {
+		t.Fatalf("missing awk write error in %q", out.String())
 	}
 	if !strings.Contains(out.String(), "echo: write /out: "+ErrQuotaExceeded.Error()) {
 		t.Fatalf("missing echo write error in %q", out.String())
