@@ -10,7 +10,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/spf13/afero"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -19,7 +18,7 @@ import (
 // pipes named /dev/fd/N as in bash, instead of mvdan.cc/sh's default named
 // pipes in the host's temp dir: nothing is created on the host. The shell's
 // own redirections reach a pipe through OpenConsumer; plugins, which open
-// files through sc.FS, get a procSubstFs serving the pipes in their arguments.
+// files through sc.FS, get a devFs serving the pipes in their arguments.
 
 // procSubst is one active process substitution. For "<(cmd)" the subshell
 // writes w and the consumer reads r; for ">(cmd)" the consumer writes w and
@@ -106,38 +105,6 @@ func (s *Shell) activeProcSubsts(args []string) map[string]*procSubst {
 		}
 	}
 	return found
-}
-
-// procSubstFs is the virtual FS plus the process substitutions a command
-// was handed. Everything else goes to the virtual FS.
-type procSubstFs struct {
-	afero.Fs
-	substs map[string]*procSubst
-}
-
-func (f procSubstFs) Open(name string) (afero.File, error) {
-	if p := f.substs[name]; p != nil {
-		return p.openConsumer(), nil
-	}
-	return f.Fs.Open(name)
-}
-
-func (f procSubstFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	if p := f.substs[name]; p != nil {
-		return p.openConsumer(), nil
-	}
-	return f.Fs.OpenFile(name, flag, perm)
-}
-
-func (f procSubstFs) Create(name string) (afero.File, error) {
-	return f.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
-}
-
-func (f procSubstFs) Stat(name string) (os.FileInfo, error) {
-	if p := f.substs[name]; p != nil {
-		return pipeInfo{name: p.path}, nil
-	}
-	return f.Fs.Stat(name)
 }
 
 // pipeEnd is one end of a process substitution's pipe: reading or writing.

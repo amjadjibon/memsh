@@ -79,7 +79,7 @@ func runLs(ctx context.Context, args []string) error {
 		}
 		if !info.IsDir() {
 			if longFormat {
-				fmt.Fprintf(hc.Stdout, "%s  %8d  %s  %s\n", info.Mode(), info.Size(), info.ModTime().Format("Jan 02 15:04"), filepath.Base(target))
+				fmt.Fprintf(hc.Stdout, "%s  %8d  %s  %s\n", modeString(info.Mode()), info.Size(), info.ModTime().Format("Jan 02 15:04"), filepath.Base(target))
 			} else {
 				fmt.Fprintln(hc.Stdout, filepath.Base(target))
 			}
@@ -104,7 +104,7 @@ func runLs(ctx context.Context, args []string) error {
 					ci = nil
 				}
 				if ci != nil {
-					fmt.Fprintf(hc.Stdout, "%s  %8d  %s  %s\n", ci.Mode(), ci.Size(), ci.ModTime().Format("Jan 02 15:04"), name)
+					fmt.Fprintf(hc.Stdout, "%s  %8d  %s  %s\n", modeString(ci.Mode()), ci.Size(), ci.ModTime().Format("Jan 02 15:04"), name)
 				} else {
 					fmt.Fprintln(hc.Stdout, name)
 				}

@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
+	"github.com/spf13/afero"
 	"mvdan.cc/sh/v3/interp"
 )
 
@@ -42,24 +46,82 @@ func (s *Shell) open(ctx context.Context, path string, flag int, perm os.FileMod
 		return &urlReadCloser{bytes.NewReader(data)}, nil
 	}
 
-	absPath := s.handlerPath(ctx, path)
-	if absPath == devNull {
-		return nullDevice{}, nil
-	}
-	f, err := s.fs.OpenFile(absPath, flag, perm)
-	return f, err
+	return devFs{Fs: s.fs}.OpenFile(s.handlerPath(ctx, path), flag, perm)
 }
 
 const devNull = "/dev/null"
 
-// nullDevice is /dev/null for redirects: reads hit EOF and writes are
-// discarded. Without it "> /dev/null" created a real file that kept the
-// output and counted against the session's byte quota.
+// devFs is the virtual FS with the device files a shell provides on top:
+// /dev/null, and the process substitutions (/dev/fd/N) a command was handed
+// in its arguments. The interpreter's file handlers and every plugin's sc.FS
+// go through it, so "> /dev/null", "cat /dev/null", "tee /dev/null" and
+// "[ -c /dev/null ]" agree. Without it a plugin writing /dev/null created a
+// real file that kept the output and counted against the session quota.
+// Everything else goes to the virtual FS.
+type devFs struct {
+	afero.Fs
+	substs map[string]*procSubst
+}
+
+func (f devFs) Open(name string) (afero.File, error) {
+	if filepath.Clean(name) == devNull {
+		return nullDevice{}, nil
+	}
+	if p := f.substs[name]; p != nil {
+		return p.openConsumer(), nil
+	}
+	return f.Fs.Open(name)
+}
+
+func (f devFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	if filepath.Clean(name) == devNull {
+		return nullDevice{}, nil
+	}
+	if p := f.substs[name]; p != nil {
+		return p.openConsumer(), nil
+	}
+	return f.Fs.OpenFile(name, flag, perm)
+}
+
+func (f devFs) Create(name string) (afero.File, error) {
+	return f.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
+}
+
+func (f devFs) Stat(name string) (os.FileInfo, error) {
+	if filepath.Clean(name) == devNull {
+		return nullInfo{}, nil
+	}
+	if p := f.substs[name]; p != nil {
+		return pipeInfo{name: p.path}, nil
+	}
+	return f.Fs.Stat(name)
+}
+
+// nullDevice is an open /dev/null: reads hit EOF and writes are discarded.
 type nullDevice struct{}
 
-func (nullDevice) Read([]byte) (int, error)    { return 0, io.EOF }
-func (nullDevice) Write(p []byte) (int, error) { return len(p), nil }
-func (nullDevice) Close() error                { return nil }
+func (nullDevice) Read([]byte) (int, error)               { return 0, io.EOF }
+func (nullDevice) ReadAt([]byte, int64) (int, error)      { return 0, io.EOF }
+func (nullDevice) Write(p []byte) (int, error)            { return len(p), nil }
+func (nullDevice) WriteAt(p []byte, _ int64) (int, error) { return len(p), nil }
+func (nullDevice) WriteString(s string) (int, error)      { return len(s), nil }
+func (nullDevice) Seek(int64, int) (int64, error)         { return 0, nil }
+func (nullDevice) Truncate(int64) error                   { return nil }
+func (nullDevice) Sync() error                            { return nil }
+func (nullDevice) Close() error                           { return nil }
+func (nullDevice) Name() string                           { return devNull }
+func (nullDevice) Stat() (os.FileInfo, error)             { return nullInfo{}, nil }
+func (nullDevice) Readdir(int) ([]os.FileInfo, error)     { return nil, syscall.ENOTDIR }
+func (nullDevice) Readdirnames(int) ([]string, error)     { return nil, syscall.ENOTDIR }
+
+type nullInfo struct{}
+
+func (nullInfo) Name() string       { return "null" }
+func (nullInfo) Size() int64        { return 0 }
+func (nullInfo) Mode() fs.FileMode  { return fs.ModeDevice | fs.ModeCharDevice | 0o666 }
+func (nullInfo) ModTime() time.Time { return time.Time{} }
+func (nullInfo) IsDir() bool        { return false }
+func (nullInfo) Sys() any           { return nil }
 
 // handlerPath turns a path the interpreter hands to a file handler into a
 // virtual absolute path. A relative path is resolved against the directory

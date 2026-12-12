@@ -344,3 +344,25 @@ func fsErrText(err error) string {
 	}
 	return err.Error()
 }
+
+// modeString formats a file mode as ls -l and stat %A do: a type letter
+// and nine permission characters. os.FileMode.String instead prefixes Go's
+// own type letters, giving "Dcrw-rw-rw-" for /dev/null.
+func modeString(m os.FileMode) string {
+	t := "-"
+	switch {
+	case m.IsDir():
+		t = "d"
+	case m&os.ModeSymlink != 0:
+		t = "l"
+	case m&os.ModeCharDevice != 0:
+		t = "c"
+	case m&os.ModeDevice != 0:
+		t = "b"
+	case m&os.ModeNamedPipe != 0:
+		t = "p"
+	case m&os.ModeSocket != 0:
+		t = "s"
+	}
+	return t + m.Perm().String()[1:]
+}

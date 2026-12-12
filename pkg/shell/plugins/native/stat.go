@@ -141,6 +141,14 @@ func (f statFields) fileType() string {
 		return "directory"
 	case f.info.Mode()&os.ModeSymlink != 0:
 		return "symbolic link"
+	case f.info.Mode()&os.ModeCharDevice != 0:
+		return "character special file"
+	case f.info.Mode()&os.ModeDevice != 0:
+		return "block special file"
+	case f.info.Mode()&os.ModeNamedPipe != 0:
+		return "fifo"
+	case f.info.Mode()&os.ModeSocket != 0:
+		return "socket"
 	case f.info.Size() == 0:
 		return "regular empty file"
 	}
@@ -208,15 +216,9 @@ func (f statFields) directive(c byte) (string, bool, bool) {
 		n, _ := strconv.ParseInt(strconv.FormatUint(uint64(mode.Perm()), 8), 10, 64)
 		return itoa(n)
 	case 'A':
-		return str(mode.String())
+		return str(modeString(mode))
 	case 'f':
-		raw := uint64(mode.Perm())
-		if mode.IsDir() {
-			raw |= 0o040000
-		} else {
-			raw |= 0o100000
-		}
-		return str(strconv.FormatUint(raw, 16))
+		return str(strconv.FormatUint(uint64(mode.Perm())|unixFileType(mode), 16))
 	case 'F':
 		return str(f.fileType())
 	case 'u':
@@ -243,4 +245,24 @@ func (f statFields) directive(c byte) (string, bool, bool) {
 		return itoa(0)
 	}
 	return "", false, false
+}
+
+// unixFileType is the S_IFMT bits of st_mode for a Go file mode, as %f
+// prints them.
+func unixFileType(m os.FileMode) uint64 {
+	switch {
+	case m.IsDir():
+		return 0o040000
+	case m&os.ModeSymlink != 0:
+		return 0o120000
+	case m&os.ModeCharDevice != 0:
+		return 0o020000
+	case m&os.ModeDevice != 0:
+		return 0o060000
+	case m&os.ModeNamedPipe != 0:
+		return 0o010000
+	case m&os.ModeSocket != 0:
+		return 0o140000
+	}
+	return 0o100000
 }

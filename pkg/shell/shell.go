@@ -523,10 +523,7 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			return filepath.Join(cwd, p)
 		}
 
-		var vfs afero.Fs = s.fs
-		if substs := s.activeProcSubsts(args); substs != nil {
-			vfs = procSubstFs{Fs: s.fs, substs: substs}
-		}
+		vfs := devFs{Fs: s.fs, substs: s.activeProcSubsts(args)}
 
 		ctx = plugins.WithShellContext(ctx, plugins.ShellContext{
 			FS:  vfs,
@@ -800,11 +797,11 @@ func (s *Shell) readDirHandler(ctx context.Context, path string) ([]fs.DirEntry,
 }
 
 func (s *Shell) statHandler(ctx context.Context, name string, _ bool) (fs.FileInfo, error) {
-	return s.fs.Stat(s.handlerPath(ctx, name))
+	return devFs{Fs: s.fs}.Stat(s.handlerPath(ctx, name))
 }
 
 func (s *Shell) accessHandler(ctx context.Context, path string, mode interp.AccessMode) error {
-	info, err := s.fs.Stat(s.handlerPath(ctx, path))
+	info, err := devFs{Fs: s.fs}.Stat(s.handlerPath(ctx, path))
 	if err != nil {
 		return err
 	}
