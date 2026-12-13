@@ -16,13 +16,13 @@ type LsPlugin struct{}
 
 func (LsPlugin) Name() string                                 { return "ls" }
 func (LsPlugin) Description() string                          { return "list directory contents" }
-func (LsPlugin) Usage() string                                { return "ls [-l] [-a] [-R] [path]..." }
+func (LsPlugin) Usage() string                                { return "ls [-l] [-a] [-d] [-R] [path]..." }
 func (LsPlugin) Run(ctx context.Context, args []string) error { return runLs(ctx, args) }
 
 func runLs(ctx context.Context, args []string) error {
 	hc := interp.HandlerCtx(ctx)
 	sc := plugins.ShellCtx(ctx)
-	longFormat, showAll, recursive := false, false, false
+	longFormat, showAll, recursive, dirsAsFiles := false, false, false, false
 	var targets []string
 	endOfFlags := false
 	for i := 1; i < len(args); i++ {
@@ -45,6 +45,9 @@ func runLs(ctx context.Context, args []string) error {
 		case "--recursive":
 			recursive = true
 			continue
+		case "--directory":
+			dirsAsFiles = true
+			continue
 		}
 		unknown := ""
 		for _, c := range a[1:] {
@@ -55,6 +58,8 @@ func runLs(ctx context.Context, args []string) error {
 				showAll = true
 			case 'R':
 				recursive = true
+			case 'd':
+				dirsAsFiles = true
 			default:
 				unknown += string(c)
 			}
@@ -78,7 +83,8 @@ func runLs(ctx context.Context, args []string) error {
 	// Like GNU ls: report each missing operand and go on, exiting 2 if any
 	// could not be listed; print the files named as operands first, as
 	// given, then each directory, headed by its name when there is more than
-	// one operand or -R.
+	// one operand or -R. With -d a directory is listed like a file, by
+	// the name it was given, and -R has nothing to descend into.
 	failed := false
 	type operand struct {
 		name string
@@ -92,7 +98,7 @@ func runLs(ctx context.Context, args []string) error {
 			failed = true
 			continue
 		}
-		if info.IsDir() {
+		if info.IsDir() && !dirsAsFiles {
 			dirs = append(dirs, operand{target, info})
 		} else {
 			files = append(files, operand{target, info})

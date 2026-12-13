@@ -111,3 +111,21 @@ d
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+// ls -d lists directories by the name they were given instead of their
+// contents, so "ls -d */" names the subdirectories. Expected output is GNU
+// ls 9 on the same tree.
+func TestLsDirectoryFlag(t *testing.T) {
+	var buf strings.Builder
+	s := NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
+	script := `mkdir /w; cd /w; mkdir -p a/b c; touch f a/x
+ls -d; ls -d a c f; ls -d */; ls -dR a
+ls -d nope a 2>&1; echo rc=$?
+ls --directory /dev/null
+ls -ld a | cut -c1`
+	_ = s.Run(context.Background(), script)
+	want := ".\na\nc\nf\na/\nc/\na\nls: cannot access 'nope': No such file or directory\na\nrc=2\n/dev/null\nd\n"
+	if got := buf.String(); got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
