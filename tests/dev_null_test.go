@@ -55,3 +55,28 @@ ls -l /dev/null | cut -c1-10`
 		t.Fatal("a command created /dev/null in the virtual FS")
 	}
 }
+
+// /dev is a directory holding null, merged with anything a script wrote
+// under /dev in the virtual FS, so ls, globs and cd see it.
+func TestDevDirectory(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	var buf strings.Builder
+	s := NewTestShell(t, &buf, shell.WithFS(fs))
+	defer s.Close()
+
+	script := `ls /dev; echo /dev/*
+[ -d /dev ] && echo dir=ok
+cd /dev && pwd && ls; cd /
+echo x > /dev/foo; ls /dev; cat /dev/foo
+ls -l /dev | cut -c1-10
+cat /dev 2>&1; echo cat=$?
+echo y > /dev; echo redirect=$?`
+	_ = s.Run(context.Background(), script)
+	want := "null\n/dev/null\ndir=ok\n/dev\nnull\nfoo\nnull\nx\n-rw-r--r--\ncrw-rw-rw-\ncat: /dev: Is a directory\ncat=1\nopen /dev: is a directory\nredirect=1\n"
+	if got := buf.String(); got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+	if ok, _ := afero.Exists(fs, "/dev/null"); ok {
+		t.Fatal("listing /dev created /dev/null in the virtual FS")
+	}
+}

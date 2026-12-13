@@ -584,7 +584,7 @@ func (s *Shell) execArgs(ctx context.Context, args []string) error {
 func (s *Shell) changeDir(dir string) error {
 	target := s.resolvePath(dir)
 
-	info, err := s.fs.Stat(target)
+	info, err := devFs{Fs: s.fs}.Stat(target)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("cd: %s: No such file or directory", dir)
@@ -778,7 +778,7 @@ func (s *Shell) commandDir(dir string) string {
 }
 
 func (s *Shell) readDirHandler(ctx context.Context, path string) ([]fs.DirEntry, error) {
-	f, err := s.fs.Open(s.handlerPath(ctx, path))
+	f, err := devFs{Fs: s.fs}.Open(s.handlerPath(ctx, path))
 	if err != nil {
 		return nil, err
 	}

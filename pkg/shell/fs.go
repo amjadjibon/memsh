@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -49,11 +50,14 @@ func (s *Shell) open(ctx context.Context, path string, flag int, perm os.FileMod
 	return devFs{Fs: s.fs}.OpenFile(s.handlerPath(ctx, path), flag, perm)
 }
 
-const devNull = "/dev/null"
+const (
+	devDir  = "/dev"
+	devNull = "/dev/null"
+)
 
 // devFs is the virtual FS with the device files a shell provides on top:
-// /dev/null, and the process substitutions (/dev/fd/N) a command was handed
-// in its arguments. The interpreter's file handlers and every plugin's sc.FS
+// /dev/null, the /dev directory holding it, and the process substitutions
+// (/dev/fd/N) a command was handed in its arguments. The interpreter's file handlers and every plugin's sc.FS
 // go through it, so "> /dev/null", "cat /dev/null", "tee /dev/null" and
 // "[ -c /dev/null ]" agree. Without it a plugin writing /dev/null created a
 // real file that kept the output and counted against the session quota.
@@ -64,8 +68,11 @@ type devFs struct {
 }
 
 func (f devFs) Open(name string) (afero.File, error) {
-	if filepath.Clean(name) == devNull {
+	switch filepath.Clean(name) {
+	case devNull:
 		return nullDevice{}, nil
+	case devDir:
+		return f.openDevDir()
 	}
 	if p := f.substs[name]; p != nil {
 		return p.openConsumer(), nil
@@ -74,8 +81,14 @@ func (f devFs) Open(name string) (afero.File, error) {
 }
 
 func (f devFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	if filepath.Clean(name) == devNull {
+	switch filepath.Clean(name) {
+	case devNull:
 		return nullDevice{}, nil
+	case devDir:
+		if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0 {
+			return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EISDIR}
+		}
+		return f.openDevDir()
 	}
 	if p := f.substs[name]; p != nil {
 		return p.openConsumer(), nil
@@ -88,8 +101,14 @@ func (f devFs) Create(name string) (afero.File, error) {
 }
 
 func (f devFs) Stat(name string) (os.FileInfo, error) {
-	if filepath.Clean(name) == devNull {
+	switch filepath.Clean(name) {
+	case devNull:
 		return nullInfo{}, nil
+	case devDir:
+		if info, err := f.Fs.Stat(devDir); err == nil {
+			return info, nil
+		}
+		return devDirInfo{}, nil
 	}
 	if p := f.substs[name]; p != nil {
 		return pipeInfo{name: p.path}, nil
@@ -122,6 +141,85 @@ func (nullInfo) Mode() fs.FileMode  { return fs.ModeDevice | fs.ModeCharDevice |
 func (nullInfo) ModTime() time.Time { return time.Time{} }
 func (nullInfo) IsDir() bool        { return false }
 func (nullInfo) Sys() any           { return nil }
+
+// openDevDir opens /dev: whatever the virtual FS holds there (a script may
+// have written /dev/foo) plus the null device.
+func (f devFs) openDevDir() (afero.File, error) {
+	var entries []os.FileInfo
+	if d, err := f.Fs.Open(devDir); err == nil {
+		entries, err = d.Readdir(-1)
+		d.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !slices.ContainsFunc(entries, func(i os.FileInfo) bool { return i.Name() == "null" }) {
+		entries = append(entries, nullInfo{})
+	}
+	slices.SortFunc(entries, func(a, b os.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
+	return &devDirFile{entries: entries}, nil
+}
+
+// devDirFile is an open /dev: it can only be listed.
+type devDirFile struct {
+	entries []os.FileInfo
+	pos     int
+}
+
+func (d *devDirFile) Readdir(n int) ([]os.FileInfo, error) {
+	rest := d.entries[d.pos:]
+	if n <= 0 {
+		d.pos = len(d.entries)
+		return rest, nil
+	}
+	if len(rest) == 0 {
+		return nil, io.EOF
+	}
+	rest = rest[:min(n, len(rest))]
+	d.pos += len(rest)
+	return rest, nil
+}
+
+func (d *devDirFile) Readdirnames(n int) ([]string, error) {
+	infos, err := d.Readdir(n)
+	names := make([]string, len(infos))
+	for i, info := range infos {
+		names[i] = info.Name()
+	}
+	return names, err
+}
+
+func (d *devDirFile) Seek(offset int64, whence int) (int64, error) {
+	if offset == 0 && whence == io.SeekStart {
+		d.pos = 0
+		return 0, nil
+	}
+	return 0, d.isDir("seek")
+}
+
+func (d *devDirFile) isDir(op string) error {
+	return &os.PathError{Op: op, Path: devDir, Err: syscall.EISDIR}
+}
+
+func (d *devDirFile) Read([]byte) (int, error)           { return 0, d.isDir("read") }
+func (d *devDirFile) ReadAt([]byte, int64) (int, error)  { return 0, d.isDir("read") }
+func (d *devDirFile) Write([]byte) (int, error)          { return 0, d.isDir("write") }
+func (d *devDirFile) WriteAt([]byte, int64) (int, error) { return 0, d.isDir("write") }
+func (d *devDirFile) WriteString(string) (int, error)    { return 0, d.isDir("write") }
+func (d *devDirFile) Truncate(int64) error               { return d.isDir("truncate") }
+func (d *devDirFile) Sync() error                        { return nil }
+func (d *devDirFile) Close() error                       { return nil }
+func (d *devDirFile) Name() string                       { return devDir }
+func (d *devDirFile) Stat() (os.FileInfo, error)         { return devDirInfo{}, nil }
+
+type devDirInfo struct{}
+
+func (devDirInfo) Name() string       { return "dev" }
+func (devDirInfo) Size() int64        { return 0 }
+func (devDirInfo) Mode() fs.FileMode  { return fs.ModeDir | 0o755 }
+func (devDirInfo) ModTime() time.Time { return time.Time{} }
+func (devDirInfo) IsDir() bool        { return true }
+func (devDirInfo) Sys() any           { return nil }
 
 // handlerPath turns a path the interpreter hands to a file handler into a
 // virtual absolute path. A relative path is resolved against the directory
