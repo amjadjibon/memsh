@@ -93,7 +93,7 @@ go run . mcp --transport http --api-key secret   # or --transport sse; binds 127
 # mcp http/sse flags: --api-key, --max-sessions (100), --session-ttl (30m), --net-* (private ranges denied)
 ```
 
-Tests live in two places: integration tests in `tests/` (one `<cmd>_test.go` per command, via `NewTestShell`) and unit tests next to each plugin in `pkg/shell/plugins/native/`. Python/Ruby/PHP tests skip when the WASM runtime is not installed.
+Tests live in two places: integration tests in `tests/` (one `<cmd>_test.go` per command, via `NewTestShell`) and unit tests next to each plugin in `pkg/shell/plugins/native/`. Python/Ruby/PHP tests skip unless `CI_PYTHON_TEST=1`, `CI_RUBY_TEST=1` or `CI_PHP_TEST=1` is set; they need the runtime installed (`memsh plugin install <name>`).
 
 ## Architecture
 

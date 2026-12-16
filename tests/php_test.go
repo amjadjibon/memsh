@@ -206,11 +206,3 @@ func TestPhp(t *testing.T) {
 		}
 	})
 }
-
-// TestPhpFile is kept for backward compatibility
-func TestPhpFile(t *testing.T) {
-	if os.Getenv("CI_PYTHON_TEST") == "" {
-		t.Skip("Skipping PHP tests: set CI_PYTHON_TEST=1 to enable")
-	}
-	TestPhp(t)
-}

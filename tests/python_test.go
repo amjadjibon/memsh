@@ -114,11 +114,3 @@ func TestPython(t *testing.T) {
 		}
 	})
 }
-
-// TestPythonFile is kept for backward compatibility
-func TestPythonFile(t *testing.T) {
-	if os.Getenv("CI_PYTHON_TEST") == "" {
-		t.Skip("Skipping Python tests: set CI_PYTHON_TEST=1 to enable")
-	}
-	TestPython(t)
-}

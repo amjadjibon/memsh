@@ -153,11 +153,3 @@ func TestRuby(t *testing.T) {
 		}
 	})
 }
-
-// TestRubyFile is kept for backward compatibility
-func TestRubyFile(t *testing.T) {
-	if os.Getenv("CI_PYTHON_TEST") == "" {
-		t.Skip("Skipping Ruby tests: set CI_PYTHON_TEST=1 to enable")
-	}
-	TestRuby(t)
-}
