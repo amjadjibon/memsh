@@ -337,6 +337,12 @@ func fsErrText(err error) string {
 		return "No such file or directory"
 	case errors.Is(err, os.ErrPermission):
 		return "Permission denied"
+	case errors.Is(err, os.ErrExist):
+		return "File exists"
+	case errors.Is(err, syscall.ENOTDIR):
+		return "Not a directory"
+	case errors.Is(err, syscall.EISDIR):
+		return "Is a directory"
 	}
 	var pe *os.PathError
 	if errors.As(err, &pe) {
