@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -115,6 +116,9 @@ func newShellEnviron(env map[string]string, inheritEnv bool) *shellEnviron {
 var hostPathVars = map[string]bool{"HOME": true, "PWD": true, "OLDPWD": true}
 
 func (e *shellEnviron) Get(name string) expand.Variable {
+	if vr, ok := pidVars[name]; ok {
+		return vr
+	}
 	if v, ok := e.env[name]; ok {
 		return expand.Variable{Set: true, Exported: true, Kind: expand.String, Str: v}
 	}
@@ -129,8 +133,8 @@ func (e *shellEnviron) Each(fn func(name string, vr expand.Variable) bool) {
 	// which override defaults.
 	stopped := false
 	e.parent.Each(func(name string, vr expand.Variable) bool {
-		if _, ok := e.env[name]; ok {
-			return true
+		if _, ok := e.env[name]; ok || pidVars[name].IsSet() {
+			return true // shadowed
 		}
 		if !fn(name, vr) {
 			stopped = true
@@ -141,7 +145,15 @@ func (e *shellEnviron) Each(fn func(name string, vr expand.Variable) bool) {
 	if stopped {
 		return
 	}
+	for name, vr := range pidVars {
+		if !fn(name, vr) {
+			return
+		}
+	}
 	for name, v := range e.env {
+		if pidVars[name].IsSet() {
+			continue
+		}
 		if !fn(name, expand.Variable{Set: true, Exported: true, Kind: expand.String, Str: v}) {
 			return
 		}
@@ -303,6 +315,8 @@ func (s *Shell) callHandler(_ context.Context, args []string) ([]string, error) 
 		return args, nil
 	}
 	switch {
+	case name == "eval" || name == "trap":
+		return virtualizeEvalPIDs(args), nil
 	case name == "alias" || name == "unalias":
 		s.trackAliases(args)
 		return args, nil
@@ -763,9 +777,33 @@ func (s *Shell) Run(ctx context.Context, script string) error {
 	if err != nil {
 		return err
 	}
+	virtualizePIDs(file)
 	err = s.runner.Run(ctx, file)
 	s.cwd = s.commandDir(s.runner.Dir)
 	return err
+}
+
+// virtualizeEvalPIDs applies virtualizePIDs to the source an eval or trap
+// call hands the interpreter, which parses it only at run time.
+func virtualizeEvalPIDs(args []string) []string {
+	if args[0] == "eval" {
+		src := strings.Join(args[1:], " ")
+		if out := virtualizePIDsInSource(src); out != src {
+			return []string{"eval", out}
+		}
+		return args
+	}
+	// trap action signal...; trap -l, -p and "trap - SIG" carry no action.
+	if len(args) < 3 || strings.HasPrefix(args[1], "-") {
+		return args
+	}
+	out := virtualizePIDsInSource(args[1])
+	if out == args[1] {
+		return args
+	}
+	rewritten := slices.Clone(args)
+	rewritten[1] = out
+	return rewritten
 }
 
 // commandDir returns the directory a command runs in, given the runner's
