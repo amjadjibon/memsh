@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
 	"mvdan.cc/sh/v3/interp"
@@ -92,7 +93,16 @@ func runLs(ctx context.Context, args []string) error {
 	}
 	var files, dirs []operand
 	for _, target := range targets {
-		info, err := sc.FS.Stat(sc.ResolvePath(target))
+		var info os.FileInfo
+		var err error
+		if target == "" {
+			err = os.ErrNotExist
+		} else {
+			info, err = sc.FS.Stat(sc.ResolvePath(target))
+			if err == nil && strings.HasSuffix(target, "/") && !info.IsDir() {
+				err = syscall.ENOTDIR
+			}
+		}
 		if err != nil {
 			fmt.Fprintf(hc.Stderr, "ls: cannot access '%s': %s\n", target, fsErrText(err))
 			failed = true

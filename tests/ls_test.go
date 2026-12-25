@@ -129,3 +129,22 @@ ls -ld a | cut -c1`
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+func TestLsInvalidOperands(t *testing.T) {
+	var buf strings.Builder
+	s := NewTestShell(t, &buf)
+	defer s.Close()
+	if err := s.Run(t.Context(), `touch f; mkdir d; ls -d f/ "" d/; echo $?; ls f//; echo $?`); err != nil {
+		t.Fatal(err)
+	}
+	want := `ls: cannot access 'f/': Not a directory
+ls: cannot access '': No such file or directory
+d/
+2
+ls: cannot access 'f//': Not a directory
+2
+`
+	if got := buf.String(); got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}

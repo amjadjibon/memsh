@@ -68,11 +68,11 @@ type devFs struct {
 }
 
 func (f devFs) Open(name string) (afero.File, error) {
-	switch filepath.Clean(name) {
+	switch dir := filepath.Clean(name); dir {
 	case devNull:
 		return nullDevice{}, nil
-	case devDir:
-		return f.openDevDir()
+	case "/", devDir:
+		return f.openDir(dir)
 	}
 	if p := f.substs[name]; p != nil {
 		return p.openConsumer(), nil
@@ -81,14 +81,14 @@ func (f devFs) Open(name string) (afero.File, error) {
 }
 
 func (f devFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	switch filepath.Clean(name) {
+	switch dir := filepath.Clean(name); dir {
 	case devNull:
 		return nullDevice{}, nil
-	case devDir:
+	case "/", devDir:
 		if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0 {
 			return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EISDIR}
 		}
-		return f.openDevDir()
+		return f.openDir(dir)
 	}
 	if p := f.substs[name]; p != nil {
 		return p.openConsumer(), nil
@@ -142,31 +142,46 @@ func (nullInfo) ModTime() time.Time { return time.Time{} }
 func (nullInfo) IsDir() bool        { return false }
 func (nullInfo) Sys() any           { return nil }
 
-// openDevDir opens /dev: whatever the virtual FS holds there (a script may
-// have written /dev/foo) plus the null device.
-func (f devFs) openDevDir() (afero.File, error) {
+// openDir merges virtual entries into a snapshot of the backing directory.
+// Listing / must not create /dev in the backing FS or charge it to a quota.
+func (f devFs) openDir(dir string) (afero.File, error) {
 	var entries []os.FileInfo
-	if d, err := f.Fs.Open(devDir); err == nil {
-		entries, err = d.Readdir(-1)
-		d.Close()
+	var info os.FileInfo = devDirInfo{}
+	d, err := f.Fs.Open(dir)
+	if err == nil {
+		defer d.Close()
+		info, err = d.Stat()
 		if err != nil {
 			return nil, err
 		}
+		entries, err = d.Readdir(-1)
+		if err != nil {
+			return nil, err
+		}
+	} else if dir != devDir || !os.IsNotExist(err) {
+		return nil, err
 	}
-	if !slices.ContainsFunc(entries, func(i os.FileInfo) bool { return i.Name() == "null" }) {
+	if dir == "/" {
+		if !slices.ContainsFunc(entries, func(i os.FileInfo) bool { return i.Name() == "dev" }) {
+			entries = append(entries, devDirInfo{})
+		}
+	} else {
+		// The virtual device also shadows a backing file named null.
+		entries = slices.DeleteFunc(entries, func(i os.FileInfo) bool { return i.Name() == "null" })
 		entries = append(entries, nullInfo{})
 	}
 	slices.SortFunc(entries, func(a, b os.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
-	return &devDirFile{entries: entries}, nil
+	return &virtualDir{name: dir, info: info, entries: entries}, nil
 }
 
-// devDirFile is an open /dev: it can only be listed.
-type devDirFile struct {
+type virtualDir struct {
+	name    string
+	info    os.FileInfo
 	entries []os.FileInfo
 	pos     int
 }
 
-func (d *devDirFile) Readdir(n int) ([]os.FileInfo, error) {
+func (d *virtualDir) Readdir(n int) ([]os.FileInfo, error) {
 	rest := d.entries[d.pos:]
 	if n <= 0 {
 		d.pos = len(d.entries)
@@ -180,7 +195,7 @@ func (d *devDirFile) Readdir(n int) ([]os.FileInfo, error) {
 	return rest, nil
 }
 
-func (d *devDirFile) Readdirnames(n int) ([]string, error) {
+func (d *virtualDir) Readdirnames(n int) ([]string, error) {
 	infos, err := d.Readdir(n)
 	names := make([]string, len(infos))
 	for i, info := range infos {
@@ -189,7 +204,7 @@ func (d *devDirFile) Readdirnames(n int) ([]string, error) {
 	return names, err
 }
 
-func (d *devDirFile) Seek(offset int64, whence int) (int64, error) {
+func (d *virtualDir) Seek(offset int64, whence int) (int64, error) {
 	if offset == 0 && whence == io.SeekStart {
 		d.pos = 0
 		return 0, nil
@@ -197,20 +212,20 @@ func (d *devDirFile) Seek(offset int64, whence int) (int64, error) {
 	return 0, d.isDir("seek")
 }
 
-func (d *devDirFile) isDir(op string) error {
-	return &os.PathError{Op: op, Path: devDir, Err: syscall.EISDIR}
+func (d *virtualDir) isDir(op string) error {
+	return &os.PathError{Op: op, Path: d.name, Err: syscall.EISDIR}
 }
 
-func (d *devDirFile) Read([]byte) (int, error)           { return 0, d.isDir("read") }
-func (d *devDirFile) ReadAt([]byte, int64) (int, error)  { return 0, d.isDir("read") }
-func (d *devDirFile) Write([]byte) (int, error)          { return 0, d.isDir("write") }
-func (d *devDirFile) WriteAt([]byte, int64) (int, error) { return 0, d.isDir("write") }
-func (d *devDirFile) WriteString(string) (int, error)    { return 0, d.isDir("write") }
-func (d *devDirFile) Truncate(int64) error               { return d.isDir("truncate") }
-func (d *devDirFile) Sync() error                        { return nil }
-func (d *devDirFile) Close() error                       { return nil }
-func (d *devDirFile) Name() string                       { return devDir }
-func (d *devDirFile) Stat() (os.FileInfo, error)         { return devDirInfo{}, nil }
+func (d *virtualDir) Read([]byte) (int, error)           { return 0, d.isDir("read") }
+func (d *virtualDir) ReadAt([]byte, int64) (int, error)  { return 0, d.isDir("read") }
+func (d *virtualDir) Write([]byte) (int, error)          { return 0, d.isDir("write") }
+func (d *virtualDir) WriteAt([]byte, int64) (int, error) { return 0, d.isDir("write") }
+func (d *virtualDir) WriteString(string) (int, error)    { return 0, d.isDir("write") }
+func (d *virtualDir) Truncate(int64) error               { return d.isDir("truncate") }
+func (d *virtualDir) Sync() error                        { return nil }
+func (d *virtualDir) Close() error                       { return nil }
+func (d *virtualDir) Name() string                       { return d.name }
+func (d *virtualDir) Stat() (os.FileInfo, error)         { return d.info, nil }
 
 type devDirInfo struct{}
 

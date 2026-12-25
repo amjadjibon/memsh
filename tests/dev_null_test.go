@@ -80,3 +80,30 @@ echo y > /dev; echo redirect=$?`
 		t.Fatal("listing /dev created /dev/null in the virtual FS")
 	}
 }
+
+func TestDevRootEnumeration(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	var buf strings.Builder
+	s := NewTestShell(t, &buf, shell.WithFS(fs))
+	defer s.Close()
+	for _, extra := range []string{"", "test\n"} {
+		if extra != "" {
+			if err := afero.WriteFile(fs, "/dev/test", nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		buf.Reset()
+		if err := s.Run(t.Context(), `ls /; echo /*; echo /*/; ls -R /`); err != nil {
+			t.Fatal(err)
+		}
+		want := "dev\n/dev\n/dev/\n/:\ndev\n\n/dev:\nnull\n" + extra
+		if got := buf.String(); got != want {
+			t.Fatalf("output = %q, want %q", got, want)
+		}
+		if extra == "" {
+			if ok, err := afero.Exists(fs, "/dev"); ok || err != nil {
+				t.Fatalf("listing materialized /dev: exists=%v err=%v", ok, err)
+			}
+		}
+	}
+}

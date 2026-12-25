@@ -77,3 +77,50 @@ rc=0
 		t.Fatal("mkdir replaced the file /w/f")
 	}
 }
+
+func TestMkdirPathTraversal(t *testing.T) {
+	var buf strings.Builder
+	s := NewTestShell(t, &buf)
+	defer s.Close()
+	script := `mkdir /w; cd /w; touch f
+mkdir missing/../foo; echo $?
+mkdir /w/f/../bar; echo $?
+mkdir absent/.; echo $?
+mkdir -p ""; echo $?
+mkdir ""; echo $?
+mkdir -p x/../y; mkdir x/../z; ls`
+	if err := s.Run(t.Context(), script); err != nil {
+		t.Fatal(err)
+	}
+	want := `mkdir: cannot create directory 'missing/../foo': No such file or directory
+1
+mkdir: cannot create directory '/w/f/../bar': Not a directory
+1
+mkdir: cannot create directory 'absent/.': No such file or directory
+1
+mkdir: cannot create directory '': No such file or directory
+1
+mkdir: cannot create directory '': No such file or directory
+1
+f
+x
+y
+z
+`
+	if got := buf.String(); got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
+
+func TestMkdirMissingCwd(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	var buf strings.Builder
+	s := NewTestShell(t, &buf, shell.WithFS(fs), shell.WithCwd("/missing"))
+	defer s.Close()
+	if err := s.Run(t.Context(), "mkdir child"); err == nil {
+		t.Fatal("mkdir accepted a missing working directory")
+	}
+	if ok, err := afero.Exists(fs, "/missing"); ok || err != nil {
+		t.Fatalf("mkdir recreated its working directory: exists=%v err=%v", ok, err)
+	}
+}

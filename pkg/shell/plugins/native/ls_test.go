@@ -23,8 +23,8 @@ func TestLsListsDirectory(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	got := strings.TrimSpace(buf.String())
-	if got != "a.txt\nb.txt" {
-		t.Fatalf("output = %q, want sorted a.txt/b.txt", got)
+	if got != "a.txt\nb.txt\ndev" {
+		t.Fatalf("output = %q, want sorted a.txt, b.txt and dev", got)
 	}
 }
 
@@ -107,7 +107,7 @@ func TestLsLongFormatModeColumn(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	want := []string{"-rw-r----- ", "drwxr-xr-x "}
+	want := []string{"-rw-r----- ", "drwxr-xr-x ", "drwxr-xr-x "} // a.txt, dev, dir
 	if len(lines) != len(want) {
 		t.Fatalf("output = %q", buf.String())
 	}
