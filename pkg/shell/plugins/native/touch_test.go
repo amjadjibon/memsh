@@ -44,19 +44,23 @@ func TestTouchWithReference(t *testing.T) {
 	ctx := context.Background()
 	fs := afero.NewMemMapFs()
 	_ = afero.WriteFile(fs, "/ref.txt", []byte("data"), 0o644)
+	stamp := time.Unix(123, 0)
+	if err := fs.Chtimes("/ref.txt", stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
 
 	var buf strings.Builder
 	s := tests.NewTestShell(t, &buf, shell.WithFS(fs))
+	defer s.Close()
 	if err := s.Run(ctx, `touch -r /ref.txt /new.txt`); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	refInfo, _ := fs.Stat("/ref.txt")
 	newInfo, err := fs.Stat("/new.txt")
 	if err != nil {
 		t.Fatalf("expected file to exist: %v", err)
 	}
-	if delta := newInfo.ModTime().Sub(refInfo.ModTime()); delta < -time.Second || delta > time.Second {
-		t.Fatalf("modtime = %v, want close to %v", newInfo.ModTime(), refInfo.ModTime())
+	if !newInfo.ModTime().Equal(stamp) {
+		t.Fatalf("modtime = %v, want %v", newInfo.ModTime(), stamp)
 	}
 }
 

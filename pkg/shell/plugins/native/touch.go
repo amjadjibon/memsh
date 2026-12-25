@@ -2,10 +2,12 @@ package native
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
 
+	"github.com/amjadjibon/memsh/pkg/shell/internal/vpath"
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
 )
 
@@ -20,6 +22,7 @@ func runTouch(ctx context.Context, args []string) error {
 	sc := plugins.ShellCtx(ctx)
 	noCreate := false
 	reference := ""
+	hasReference := false
 	var targets []string
 	for i := 1; i < len(args); i++ {
 		a := args[i]
@@ -37,6 +40,7 @@ func runTouch(ctx context.Context, args []string) error {
 			}
 			i++
 			reference = args[i]
+			hasReference = true
 			continue
 		}
 		unknown := ""
@@ -55,33 +59,38 @@ func runTouch(ctx context.Context, args []string) error {
 	if len(targets) == 0 {
 		return fmt.Errorf("touch: missing file operand")
 	}
-	var refTime time.Time
-	if reference != "" {
-		refInfo, err := sc.FS.Stat(sc.ResolvePath(reference))
+	stamp := time.Now()
+	if hasReference {
+		_, refInfo, err := vpath.Resolve(sc.FS, sc.Cwd, reference, vpath.Existing)
 		if err != nil {
-			return fmt.Errorf("touch: cannot stat '%s': %w", reference, err)
+			return fmt.Errorf("touch: cannot stat '%s': %s", reference, fsErrText(err))
 		}
-		refTime = refInfo.ModTime()
+		stamp = refInfo.ModTime()
+	}
+	mode := vpath.CreateFile
+	if noCreate {
+		mode = vpath.Existing
 	}
 	for _, target := range targets {
-		absPath := sc.ResolvePath(target)
-		t := time.Now()
-		if !refTime.IsZero() {
-			t = refTime
+		abs, info, err := vpath.Resolve(sc.FS, sc.Cwd, target, mode)
+		if noCreate && errors.Is(err, os.ErrNotExist) {
+			continue
 		}
-		if err := sc.FS.Chtimes(absPath, t, t); err != nil {
-			if os.IsNotExist(err) {
-				if noCreate {
-					continue
-				}
-				f, err := createFile(sc.FS, absPath)
-				if err != nil {
-					return fmt.Errorf("touch: cannot touch '%s': %w", target, err)
-				}
-				f.Close()
-			} else {
+		if err != nil {
+			return fmt.Errorf("touch: cannot touch '%s': %s", target, fsErrText(err))
+		}
+		if info == nil {
+			// Never truncate a file created between the lookup and open.
+			f, err := sc.FS.OpenFile(abs, os.O_CREATE|os.O_WRONLY, defaultFileMode)
+			if err != nil {
 				return fmt.Errorf("touch: cannot touch '%s': %w", target, err)
 			}
+			if err := f.Close(); err != nil {
+				return fmt.Errorf("touch: cannot touch '%s': %w", target, err)
+			}
+		}
+		if err := sc.FS.Chtimes(abs, stamp, stamp); err != nil {
+			return fmt.Errorf("touch: cannot touch '%s': %w", target, err)
 		}
 	}
 	return nil

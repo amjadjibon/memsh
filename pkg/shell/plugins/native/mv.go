@@ -3,9 +3,10 @@ package native
 import (
 	"context"
 	"fmt"
-	"path/filepath"
+	"path"
 
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
+	"github.com/spf13/afero"
 )
 
 type MvPlugin struct{}
@@ -20,17 +21,27 @@ func runMv(ctx context.Context, args []string) error {
 	if len(args) < 3 {
 		return fmt.Errorf("mv: missing destination file operand")
 	}
-	dst := sc.ResolvePath(args[len(args)-1])
+	dst := args[len(args)-1]
 	sources := args[1 : len(args)-1]
 	for _, src := range sources {
-		absSrc := sc.ResolvePath(src)
-		target := dst
-		dstInfo, _ := sc.FS.Stat(dst)
-		if dstInfo != nil && dstInfo.IsDir() {
-			target = filepath.Join(dst, filepath.Base(absSrc))
+		p, err := resolveTransfer(sc, src, dst, len(sources) > 1)
+		if err != nil {
+			return fmt.Errorf("mv: %w", err)
 		}
-		if err := sc.FS.Rename(absSrc, target); err != nil {
-			return fmt.Errorf("mv: cannot move '%s' to '%s': %w", src, args[len(args)-1], err)
+		if base := path.Base(src); base == "." || base == ".." {
+			return fmt.Errorf("mv: cannot move '%s': Device or resource busy", src)
+		}
+		if p.target != nil && p.target.IsDir() {
+			empty, err := afero.IsEmpty(sc.FS, p.to)
+			if err != nil {
+				return err
+			}
+			if !empty {
+				return fmt.Errorf("mv: cannot move '%s' to '%s': Directory not empty", src, p.to)
+			}
+		}
+		if err := sc.FS.Rename(p.from, p.to); err != nil {
+			return fmt.Errorf("mv: cannot move '%s' to '%s': %w", src, dst, err)
 		}
 	}
 	return nil

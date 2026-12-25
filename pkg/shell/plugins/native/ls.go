@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 
+	"github.com/amjadjibon/memsh/pkg/shell/internal/vpath"
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
 	"mvdan.cc/sh/v3/interp"
 )
@@ -88,30 +88,21 @@ func runLs(ctx context.Context, args []string) error {
 	// the name it was given, and -R has nothing to descend into.
 	failed := false
 	type operand struct {
-		name string
-		info os.FileInfo
+		name, abs string
+		info      os.FileInfo
 	}
 	var files, dirs []operand
 	for _, target := range targets {
-		var info os.FileInfo
-		var err error
-		if target == "" {
-			err = os.ErrNotExist
-		} else {
-			info, err = sc.FS.Stat(sc.ResolvePath(target))
-			if err == nil && strings.HasSuffix(target, "/") && !info.IsDir() {
-				err = syscall.ENOTDIR
-			}
-		}
+		abs, info, err := vpath.Resolve(sc.FS, sc.Cwd, target, vpath.Existing)
 		if err != nil {
 			fmt.Fprintf(hc.Stderr, "ls: cannot access '%s': %s\n", target, fsErrText(err))
 			failed = true
 			continue
 		}
 		if info.IsDir() && !dirsAsFiles {
-			dirs = append(dirs, operand{target, info})
+			dirs = append(dirs, operand{target, abs, info})
 		} else {
-			files = append(files, operand{target, info})
+			files = append(files, operand{target, abs, info})
 		}
 	}
 	byName := func(ops []operand) {
@@ -125,8 +116,8 @@ func runLs(ctx context.Context, args []string) error {
 
 	headers := len(targets) > 1 || recursive
 	printed := len(files) > 0
-	var listDir func(dir string)
-	listDir = func(dir string) {
+	var listDir func(dir, absDir string)
+	listDir = func(dir, absDir string) {
 		if printed {
 			fmt.Fprintln(hc.Stdout)
 		}
@@ -134,7 +125,6 @@ func runLs(ctx context.Context, args []string) error {
 		if headers {
 			fmt.Fprintf(hc.Stdout, "%s:\n", dir)
 		}
-		absDir := sc.ResolvePath(dir)
 		f, err := sc.FS.Open(absDir)
 		if err != nil {
 			fmt.Fprintf(hc.Stderr, "ls: cannot open directory '%s': %s\n", dir, fsErrText(err))
@@ -165,15 +155,11 @@ func runLs(ctx context.Context, args []string) error {
 		}
 		for _, name := range subdirs {
 			// "." lists as "./b", and "a/" as "a/b", as in GNU ls.
-			if strings.HasSuffix(dir, "/") {
-				listDir(dir + name)
-			} else {
-				listDir(dir + "/" + name)
-			}
+			listDir(strings.TrimSuffix(dir, "/")+"/"+name, filepath.Join(absDir, name))
 		}
 	}
 	for _, d := range dirs {
-		listDir(d.name)
+		listDir(d.name, d.abs)
 	}
 	if failed {
 		return interp.ExitStatus(2)

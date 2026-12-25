@@ -57,30 +57,21 @@ func runCp(ctx context.Context, args []string) error {
 	if len(positional) < 2 {
 		return fmt.Errorf("cp: missing destination file operand")
 	}
-	dst := sc.ResolvePath(positional[len(positional)-1])
+	dst := positional[len(positional)-1]
 	sources := positional[:len(positional)-1]
 	for _, src := range sources {
-		absSrc := sc.ResolvePath(src)
-		srcInfo, err := sc.FS.Stat(absSrc)
+		p, err := resolveTransfer(sc, src, dst, len(sources) > 1)
 		if err != nil {
-			if os.IsNotExist(err) {
-				return fmt.Errorf("cp: cannot stat '%s': No such file or directory", src)
-			}
 			return fmt.Errorf("cp: %w", err)
 		}
-		target := dst
-		dstInfo, _ := sc.FS.Stat(dst)
-		if dstInfo != nil && dstInfo.IsDir() {
-			target = filepath.Join(dst, filepath.Base(absSrc))
-		}
-		if srcInfo.IsDir() {
+		if p.source.IsDir() {
 			if !recursive {
 				return fmt.Errorf("cp: -r not specified; omitting directory '%s'", src)
 			}
-			if err := cpDir(sc.FS, absSrc, target); err != nil {
+			if err := cpDir(sc.FS, p.from, p.to); err != nil {
 				return err
 			}
-		} else if err := cpFile(sc.FS, absSrc, target); err != nil {
+		} else if err := cpFile(sc.FS, p.from, p.to); err != nil {
 			return err
 		}
 	}
@@ -117,8 +108,20 @@ func cpDir(fs afero.Fs, src, dst string) error {
 			return relErr
 		}
 		target := filepath.Join(dst, rel)
+		// Each directory has already been visited before its children.
+		// MkdirAll could silently accept a file blocking the destination.
+		existing, statErr := fs.Stat(target)
+		if statErr != nil && !os.IsNotExist(statErr) {
+			return statErr
+		}
+		if err := checkTargetType(path, target, info, existing); err != nil {
+			return fmt.Errorf("cp: %w", err)
+		}
 		if info.IsDir() {
-			return fs.MkdirAll(target, 0o755)
+			if existing == nil {
+				return fs.Mkdir(target, 0o755)
+			}
+			return nil
 		}
 		return cpFile(fs, path, target)
 	})

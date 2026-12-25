@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/amjadjibon/memsh/pkg/shell/internal/vpath"
 	"github.com/spf13/afero"
 	"mvdan.cc/sh/v3/interp"
 )
@@ -47,7 +48,20 @@ func (s *Shell) open(ctx context.Context, path string, flag int, perm os.FileMod
 		return &urlReadCloser{bytes.NewReader(data)}, nil
 	}
 
-	return devFs{Fs: s.fs}.OpenFile(s.handlerPath(ctx, path), flag, perm)
+	vfs := devFs{Fs: s.fs}
+	mode := vpath.Existing
+	if flag&os.O_CREATE != 0 {
+		mode = vpath.CreateFile
+	}
+	cwd := s.commandDir(interp.HandlerCtx(ctx).Dir)
+	abs, info, err := vpath.Resolve(vfs, cwd, path, mode)
+	if err != nil {
+		return nil, err
+	}
+	if info != nil && info.IsDir() && flag&(os.O_WRONLY|os.O_RDWR|os.O_TRUNC|os.O_APPEND) != 0 {
+		return nil, syscall.EISDIR
+	}
+	return vfs.OpenFile(abs, flag, perm)
 }
 
 const (
@@ -104,16 +118,47 @@ func (f devFs) Stat(name string) (os.FileInfo, error) {
 	switch filepath.Clean(name) {
 	case devNull:
 		return nullInfo{}, nil
+	case "/dev/fd":
+		// Only commands handed a process substitution see its parent.
+		if len(f.substs) > 0 {
+			return deviceDirInfo("fd"), nil
+		}
 	case devDir:
 		if info, err := f.Fs.Stat(devDir); err == nil {
 			return info, nil
 		}
-		return devDirInfo{}, nil
+		return deviceDirInfo("dev"), nil
 	}
 	if p := f.substs[name]; p != nil {
 		return pipeInfo{name: p.path}, nil
 	}
 	return f.Fs.Stat(name)
+}
+
+// Synthetic entries have no timestamps to update. Keep touch from
+// materializing a backing file for a device or the virtual /dev directory.
+func (f devFs) Chtimes(name string, atime, mtime time.Time) error {
+	clean := filepath.Clean(name)
+	if clean == devNull || f.substs[clean] != nil {
+		return nil
+	}
+	err := f.Fs.Chtimes(name, atime, mtime)
+	if clean == devDir && os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+// Renaming onto a virtual device would remove the source and leave its
+// data hidden behind the device. Only ordinary backing entries can move.
+func (f devFs) Rename(oldname, newname string) error {
+	for _, name := range []string{oldname, newname} {
+		clean := filepath.Clean(name)
+		if clean == devDir || clean == devNull || f.substs[clean] != nil {
+			return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: syscall.EBUSY}
+		}
+	}
+	return f.Fs.Rename(oldname, newname)
 }
 
 // nullDevice is an open /dev/null: reads hit EOF and writes are discarded.
@@ -146,7 +191,7 @@ func (nullInfo) Sys() any           { return nil }
 // Listing / must not create /dev in the backing FS or charge it to a quota.
 func (f devFs) openDir(dir string) (afero.File, error) {
 	var entries []os.FileInfo
-	var info os.FileInfo = devDirInfo{}
+	var info os.FileInfo = deviceDirInfo("dev")
 	d, err := f.Fs.Open(dir)
 	if err == nil {
 		defer d.Close()
@@ -163,7 +208,7 @@ func (f devFs) openDir(dir string) (afero.File, error) {
 	}
 	if dir == "/" {
 		if !slices.ContainsFunc(entries, func(i os.FileInfo) bool { return i.Name() == "dev" }) {
-			entries = append(entries, devDirInfo{})
+			entries = append(entries, deviceDirInfo("dev"))
 		}
 	} else {
 		// The virtual device also shadows a backing file named null.
@@ -227,14 +272,14 @@ func (d *virtualDir) Close() error                       { return nil }
 func (d *virtualDir) Name() string                       { return d.name }
 func (d *virtualDir) Stat() (os.FileInfo, error)         { return d.info, nil }
 
-type devDirInfo struct{}
+type deviceDirInfo string
 
-func (devDirInfo) Name() string       { return "dev" }
-func (devDirInfo) Size() int64        { return 0 }
-func (devDirInfo) Mode() fs.FileMode  { return fs.ModeDir | 0o755 }
-func (devDirInfo) ModTime() time.Time { return time.Time{} }
-func (devDirInfo) IsDir() bool        { return true }
-func (devDirInfo) Sys() any           { return nil }
+func (d deviceDirInfo) Name() string     { return string(d) }
+func (deviceDirInfo) Size() int64        { return 0 }
+func (deviceDirInfo) Mode() fs.FileMode  { return fs.ModeDir | 0o755 }
+func (deviceDirInfo) ModTime() time.Time { return time.Time{} }
+func (deviceDirInfo) IsDir() bool        { return true }
+func (deviceDirInfo) Sys() any           { return nil }
 
 // handlerPath turns a path the interpreter hands to a file handler into a
 // virtual absolute path. A relative path is resolved against the directory
