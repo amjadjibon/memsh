@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/amjadjibon/memsh/pkg/shell/internal/vpath"
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
 	"github.com/spf13/afero"
 	"golang.org/x/term"
@@ -41,6 +42,19 @@ const defaultFileMode os.FileMode = 0o644
 // fs.Create: afero.MemMapFs.Create gives new files mode 0.
 func createFile(fs afero.Fs, name string) (afero.File, error) {
 	return fs.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, defaultFileMode)
+}
+
+// resolveOutputPath validates the raw operand before opening it for writing.
+// MemMapFs permits opening a directory with O_TRUNC.
+func resolveOutputPath(sc plugins.ShellContext, name string) (string, error) {
+	abs, info, err := vpath.Resolve(sc.FS, sc.Cwd, name, vpath.CreateFile)
+	if err != nil {
+		return "", err
+	}
+	if info != nil && info.IsDir() {
+		return "", syscall.EISDIR
+	}
+	return abs, nil
 }
 
 func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
@@ -343,6 +357,8 @@ func fsErrText(err error) string {
 		return "Not a directory"
 	case errors.Is(err, syscall.EISDIR):
 		return "Is a directory"
+	case errors.Is(err, syscall.ENOTEMPTY):
+		return "Directory not empty"
 	}
 	var pe *os.PathError
 	if errors.As(err, &pe) {

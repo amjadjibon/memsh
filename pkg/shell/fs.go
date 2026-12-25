@@ -149,14 +149,31 @@ func (f devFs) Chtimes(name string, atime, mtime time.Time) error {
 	return err
 }
 
+func (f devFs) isDevice(name string) bool {
+	clean := filepath.Clean(name)
+	return clean == devDir || clean == devNull || f.substs[clean] != nil ||
+		(clean == "/dev/fd" && len(f.substs) > 0)
+}
+
+func (f devFs) Remove(name string) error {
+	if f.isDevice(name) {
+		return &os.PathError{Op: "remove", Path: name, Err: syscall.EBUSY}
+	}
+	return f.Fs.Remove(name)
+}
+
+func (f devFs) RemoveAll(name string) error {
+	if f.isDevice(name) {
+		return &os.PathError{Op: "remove", Path: name, Err: syscall.EBUSY}
+	}
+	return f.Fs.RemoveAll(name)
+}
+
 // Renaming onto a virtual device would remove the source and leave its
 // data hidden behind the device. Only ordinary backing entries can move.
 func (f devFs) Rename(oldname, newname string) error {
-	for _, name := range []string{oldname, newname} {
-		clean := filepath.Clean(name)
-		if clean == devDir || clean == devNull || f.substs[clean] != nil {
-			return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: syscall.EBUSY}
-		}
+	if f.isDevice(oldname) || f.isDevice(newname) {
+		return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: syscall.EBUSY}
 	}
 	return f.Fs.Rename(oldname, newname)
 }

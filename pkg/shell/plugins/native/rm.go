@@ -2,11 +2,16 @@ package native
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strings"
+	"syscall"
 
+	"github.com/amjadjibon/memsh/pkg/shell/internal/vpath"
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
+	"github.com/spf13/afero"
 	"mvdan.cc/sh/v3/interp"
 )
 
@@ -76,13 +81,13 @@ func runRm(ctx context.Context, args []string) error {
 		return fmt.Errorf("rm: missing operand")
 	}
 	for _, target := range targets {
-		absPath := sc.ResolvePath(target)
-		info, err := sc.FS.Stat(absPath)
+		absPath, info, err := resolveRemoval(sc, target)
 		if err != nil {
-			if os.IsNotExist(err) && force {
+			// -f ignores names that cannot exist, including file/child.
+			if force && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {
 				continue
 			}
-			return fmt.Errorf("rm: cannot remove '%s': %w", target, err)
+			return fmt.Errorf("rm: cannot remove '%s': %s", target, fsErrText(err))
 		}
 		if info.IsDir() {
 			if !recursive && !dirOnly {
@@ -106,8 +111,16 @@ func runRm(ctx context.Context, args []string) error {
 				continue
 			}
 		}
-		if err := sc.FS.RemoveAll(absPath); err != nil {
-			return fmt.Errorf("rm: cannot remove '%s': %w", target, err)
+		switch {
+		case !info.IsDir():
+			err = sc.FS.Remove(absPath)
+		case recursive:
+			err = sc.FS.RemoveAll(absPath)
+		default:
+			err = removeEmptyDir(sc.FS, absPath)
+		}
+		if err != nil {
+			return fmt.Errorf("rm: cannot remove '%s': %s", target, fsErrText(err))
 		}
 		if verbose {
 			if info.IsDir() {
@@ -118,4 +131,32 @@ func runRm(ctx context.Context, args []string) error {
 		}
 	}
 	return nil
+}
+
+// A final "." or ".." names a directory entry that must never be removed,
+// even when it resolves to an otherwise removable directory.
+func resolveRemoval(sc plugins.ShellContext, target string) (string, os.FileInfo, error) {
+	abs, info, err := vpath.Resolve(sc.FS, sc.Cwd, target, vpath.Existing)
+	if err != nil {
+		return "", nil, err
+	}
+	if base := path.Base(target); base == "." || base == ".." {
+		return "", nil, errors.New("refusing to remove '.' or '..' directory")
+	}
+	if abs == "/" {
+		return "", nil, errors.New("refusing to remove the root directory")
+	}
+	return abs, info, nil
+}
+
+// MemMapFs.Remove does not check that a directory is empty.
+func removeEmptyDir(fs afero.Fs, abs string) error {
+	empty, err := afero.IsEmpty(fs, abs)
+	if err != nil {
+		return err
+	}
+	if !empty {
+		return syscall.ENOTEMPTY
+	}
+	return fs.Remove(abs)
 }

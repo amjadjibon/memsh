@@ -9,9 +9,11 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/amjadjibon/memsh/pkg/shell/internal/vpath"
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
 	"github.com/spf13/afero"
 	"mvdan.cc/sh/v3/interp"
@@ -40,6 +42,21 @@ type sedOptions struct {
 	lineLen   int // l wrap width
 }
 
+// Script files and r/R inputs can also affect what gets written by -i.
+func sedInputPath(sc plugins.ShellContext, name string, inPlace bool) (string, error) {
+	abs, info, err := vpath.Resolve(sc.FS, sc.Cwd, name, vpath.Existing)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", syscall.EISDIR
+	}
+	if inPlace && !info.Mode().IsRegular() {
+		return "", errors.New("not a regular file")
+	}
+	return abs, nil
+}
+
 func parseSedArgs(sc plugins.ShellContext, args []string) (*sedOptions, error) {
 	o := &sedOptions{lineLen: 70}
 	setLineLen := func(val string) error {
@@ -51,7 +68,11 @@ func parseSedArgs(sc plugins.ShellContext, args []string) (*sedOptions, error) {
 		return nil
 	}
 	addScriptFile := func(name string) error {
-		data, err := afero.ReadFile(sc.FS, sc.ResolvePath(name))
+		abs, err := sedInputPath(sc, name, false)
+		if err != nil {
+			return fmt.Errorf("couldn't open file %s: %s", name, fsErrText(err))
+		}
+		data, err := afero.ReadFile(sc.FS, abs)
 		if err != nil {
 			return fmt.Errorf("couldn't open file %s: %w", name, err)
 		}
@@ -183,40 +204,35 @@ func runSed(ctx context.Context, args []string) error {
 	}
 
 	missing := false
-	openFile := func(name string) io.Reader {
-		if name == "-" {
-			return hc.Stdin
-		}
-		f, err := sc.FS.Open(sc.ResolvePath(name))
+	openFile := func(name string) (afero.File, string) {
+		abs, err := sedInputPath(sc, name, o.inPlace)
+		var f afero.File
 		if err == nil {
-			if info, statErr := f.Stat(); statErr == nil && info.IsDir() {
-				f.Close()
-				err = errors.New("Is a directory") //nolint:staticcheck // matches GNU sed
-			}
+			f, err = sc.FS.Open(abs)
 		}
 		if err != nil {
 			fmt.Fprintf(hc.Stderr, "sed: can't read %s: %s\n", name, fsErrText(err))
 			missing = true
-			return nil
+			return nil, ""
 		}
-		return f
+		return f, abs
 	}
 
 	var status int
 	if o.inPlace {
 		for _, name := range o.files {
-			r := openFile(name)
+			r, abs := openFile(name)
 			if r == nil {
 				continue
 			}
 			var buf bytes.Buffer
 			e := newSedExec(ctx, prog, &buf, []io.Reader{r})
 			status, err = e.run()
-			r.(io.Closer).Close()
+			r.Close()
 			if err != nil {
 				return fmt.Errorf("sed: %w", err)
 			}
-			if err := sedWriteInPlace(sc.FS, sc.ResolvePath(name), o.suffix, buf.Bytes()); err != nil {
+			if err := sedWriteInPlace(sc, name, abs, o.suffix, buf.Bytes()); err != nil {
 				return fmt.Errorf("sed: %w", err)
 			}
 			if e.quit {
@@ -229,7 +245,10 @@ func runSed(ctx context.Context, args []string) error {
 			readers = []io.Reader{hc.Stdin}
 		}
 		for _, name := range o.files {
-			if r := openFile(name); r != nil {
+			// With -i, "-" is a literal filename, never the stdin stream.
+			if name == "-" {
+				readers = append(readers, hc.Stdin)
+			} else if r, _ := openFile(name); r != nil {
 				readers = append(readers, r)
 			}
 		}
@@ -265,26 +284,34 @@ func runSed(ctx context.Context, args []string) error {
 	return nil
 }
 
-func sedWriteInPlace(fs afero.Fs, path, suffix string, data []byte) error {
-	info, err := fs.Stat(path)
+func sedWriteInPlace(sc plugins.ShellContext, name, abs, suffix string, data []byte) error {
+	info, err := sc.FS.Stat(abs)
 	if err != nil {
 		return err
 	}
-	if suffix != "" {
-		backup := path + suffix
+	if suffix != "" && suffix != "*" {
+		// GNU sed substitutes the original operand for each '*'. Validate
+		// the expanded name before opening either file for writing.
+		backup := name + suffix
 		if strings.Contains(suffix, "*") {
-			dir, base := path[:strings.LastIndex(path, "/")+1], path[strings.LastIndex(path, "/")+1:]
-			backup = dir + strings.ReplaceAll(suffix, "*", base)
+			backup = strings.ReplaceAll(suffix, "*", name)
 		}
-		old, err := afero.ReadFile(fs, path)
+		dst, existing, err := vpath.Resolve(sc.FS, sc.Cwd, backup, vpath.CreateFile)
+		if err != nil {
+			return fmt.Errorf("cannot back up %s to %s: %s", name, backup, fsErrText(err))
+		}
+		if existing != nil && !existing.Mode().IsRegular() {
+			return fmt.Errorf("cannot back up %s to %s: not a regular file", name, backup)
+		}
+		old, err := afero.ReadFile(sc.FS, abs)
 		if err != nil {
 			return err
 		}
-		if err := afero.WriteFile(fs, backup, old, info.Mode().Perm()); err != nil {
+		if err := afero.WriteFile(sc.FS, dst, old, info.Mode().Perm()); err != nil {
 			return err
 		}
 	}
-	return afero.WriteFile(fs, path, data, info.Mode().Perm())
+	return afero.WriteFile(sc.FS, abs, data, info.Mode().Perm())
 }
 
 // sedProgram is the compiled script and what it shares across inputs (with
@@ -317,7 +344,11 @@ func (p *sedProgram) openWriteFiles() error {
 		if name == "" || name == "/dev/stdout" || name == "/dev/stderr" || p.wfiles[name] != nil {
 			continue
 		}
-		f, err := createFile(p.sc.FS, p.sc.ResolvePath(name))
+		abs, err := resolveOutputPath(p.sc, name)
+		var f afero.File
+		if err == nil {
+			f, err = createFile(p.sc.FS, abs)
+		}
 		if err != nil {
 			return fmt.Errorf("couldn't open file %s: %s", name, fsErrText(err))
 		}
@@ -356,9 +387,11 @@ func (p *sedProgram) readLine(name string) (string, bool) {
 	}
 	r, ok := p.rfiles[name]
 	if !ok {
-		if f, err := p.sc.FS.Open(p.sc.ResolvePath(name)); err == nil {
-			r = bufio.NewReader(f)
-			p.opened = append(p.opened, f)
+		if abs, err := sedInputPath(p.sc, name, false); err == nil {
+			if f, err := p.sc.FS.Open(abs); err == nil {
+				r = bufio.NewReader(f)
+				p.opened = append(p.opened, f)
+			}
 		}
 		p.rfiles[name] = r
 	}
@@ -505,7 +538,11 @@ func (e *sedExec) cycle(newline *bool) (int, error) {
 			e.flushAppends()
 			return 0, nil
 		case 'r':
-			if data, err := afero.ReadFile(e.sc.FS, e.sc.ResolvePath(c.text)); err == nil {
+			abs, err := sedInputPath(e.sc, c.text, false)
+			if err != nil {
+				break // sed silently ignores unreadable r files
+			}
+			if data, err := afero.ReadFile(e.sc.FS, abs); err == nil {
 				s := string(data)
 				if s != "" && !strings.HasSuffix(s, "\n") {
 					s += "\n"

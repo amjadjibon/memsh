@@ -22,25 +22,15 @@ func runRmdir(ctx context.Context, args []string) error {
 		return fmt.Errorf("rmdir: missing operand")
 	}
 	for _, target := range args[1:] {
-		absPath := sc.ResolvePath(target)
-		info, err := sc.FS.Stat(absPath)
+		absPath, info, err := resolveRemoval(sc, target)
 		if err != nil {
-			return fmt.Errorf("rmdir: cannot remove '%s': %w", target, err)
+			return fmt.Errorf("rmdir: cannot remove '%s': %s", target, fsErrText(err))
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("rmdir: cannot remove '%s': Not a directory", target)
 		}
-		f, err := sc.FS.Open(absPath)
-		if err != nil {
-			return err
-		}
-		names, _ := f.Readdirnames(-1)
-		f.Close()
-		if len(names) > 0 {
-			return fmt.Errorf("rmdir: cannot remove '%s': Directory not empty", target)
-		}
-		if err := sc.FS.Remove(absPath); err != nil {
-			return fmt.Errorf("rmdir: cannot remove '%s': %w", target, err)
+		if err := removeEmptyDir(sc.FS, absPath); err != nil {
+			return fmt.Errorf("rmdir: cannot remove '%s': %s", target, fsErrText(err))
 		}
 		if len(args) > 2 {
 			fmt.Fprintf(hc.Stdout, "rmdir: removing directory, '%s'\n", target)

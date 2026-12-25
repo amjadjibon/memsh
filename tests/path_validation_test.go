@@ -65,6 +65,36 @@ func TestInvalidFilePaths(t *testing.T) {
 		{"cp src ''", 1},
 		{"mv src ''", 1},
 		{"touch -c keep/", 1},
+		{"rm keep/", 1},
+		{"rm missing/../keep", 1},
+		{"rm /w/src/../keep", 1},
+		{"rm -r dir/.", 1},
+		{"rm -rf dir/..//", 1},
+		{"rm -r ''", 1},
+		{"rm -d /w", 1},
+		{"rm -rf ///", 1},
+		{"rm -r /dev", 1},
+		{"rm -f /dev/null", 1},
+		{"rmdir dir/.", 1},
+		{"rmdir missing/../dir", 1},
+		{"rmdir keep/../dir", 1},
+		{"echo new | tee keep/", 1},
+		{"echo new | tee missing/child", 1},
+		{"echo new | tee -a src/../keep", 1},
+		{"echo new | tee -a new/", 1},
+		{"echo new | tee dir", 1},
+		{"echo new | tee ''", 1},
+		{"sed -i 's/keep/new/' missing/../keep", 2},
+		{"sed -i.bak 's/keep/new/' keep/", 2},
+		{"sed --in-place 's/keep/new/' src/../keep", 2},
+		{"sed -i 's/keep/new/' ''", 2},
+		{"sed -i 's/keep/new/' /dev/null", 2},
+		{"sed -i'*/' 's/keep/new/' keep", 1},
+		{"sed -i'missing/../keep' 's/src/new/' src", 1},
+		{"sed -i'missing/*' 's/keep/new/' keep", 1},
+		{"sed -i 'w missing/../keep' src", 1},
+		{"sed -i 's/src/new/w keep/' src", 1},
+		{"sed -i 'W dir' src", 1},
 	} {
 		t.Run(tc.script, func(t *testing.T) {
 			fs := afero.NewMemMapFs()
@@ -80,13 +110,18 @@ func TestInvalidFilePaths(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var buf strings.Builder
-			s := NewTestShell(t, &buf, shell.WithFS(fs))
+			var buf, stderr strings.Builder
+			s := NewTestShell(t, &buf, shell.WithFS(fs), shell.WithStdIO(strings.NewReader(""), &buf, &stderr))
 			defer s.Close()
 			err := s.Run(t.Context(), "cd /w; "+tc.script)
 			var code interp.ExitStatus
-			if !errors.As(err, &code) || code != tc.status || buf.Len() == 0 {
-				t.Errorf("error=%v, output=%q, want status %d with diagnostic", err, buf.String(), tc.status)
+			if !errors.As(err, &code) || code != tc.status || stderr.Len() == 0 {
+				t.Errorf("error=%v, stderr=%q, want status %d with diagnostic", err, stderr.String(), tc.status)
+			}
+			for _, name := range []string{"/", "/w", "/w/dir"} {
+				if info, err := fs.Stat(name); err != nil || !info.IsDir() {
+					t.Errorf("directory %s removed or replaced: %v", name, err)
+				}
 			}
 			for _, name := range []string{"src", "keep"} {
 				fi, err := fs.Stat("/w/" + name)
@@ -98,7 +133,7 @@ func TestInvalidFilePaths(t *testing.T) {
 					t.Errorf("%s content=%q error=%v", name, got, err)
 				}
 			}
-			for _, name := range []string{"/w/new", "/w/missing", "/w/src/child", "/w/dir/nested", "/dev/null"} {
+			for _, name := range []string{"/w/new", "/w/missing", "/w/src/child", "/w/dir/nested", "/dev/null", "/w/keep.bak", "/w/srcmissing"} {
 				if exists, err := afero.Exists(fs, name); err != nil || exists {
 					t.Errorf("unexpected path %s: exists=%v err=%v", name, exists, err)
 				}
@@ -180,5 +215,78 @@ cat dest/src/sub src/sub/file`); err != nil {
 				t.Fatalf("output = %q", got)
 			}
 		})
+	}
+}
+
+func TestRemovalPaths(t *testing.T) {
+	var buf strings.Builder
+	s := NewTestShell(t, &buf)
+	defer s.Close()
+	script := `set -e
+mkdir -p work/dir work/empty
+cd work
+echo old > keep
+rm -f missing/../keep keep/ keep/../keep
+cat keep
+echo nested > dir/file
+rm dir//../dir/file
+rmdir dir/
+rm -d empty/
+mkdir -p tree/sub
+echo data > tree/sub/file
+rm -r tree/
+ls`
+	if err := s.Run(t.Context(), script); err != nil || buf.String() != "old\nkeep\n" {
+		t.Fatalf("error=%v output=%q", err, buf.String())
+	}
+}
+
+func TestTeeMixedPaths(t *testing.T) {
+	var out, stderr strings.Builder
+	s := NewTestShell(t, &out, shell.WithStdIO(strings.NewReader(""), &out, &stderr))
+	defer s.Close()
+	script := `mkdir dir
+echo old > keep
+echo one | tee first keep/ missing/child dir/../second /dev/null
+echo status=$?
+echo two | tee -a missing/../keep first second
+echo status=$?
+cat keep first second`
+	if err := s.Run(t.Context(), script); err != nil {
+		t.Fatal(err)
+	}
+	if want := "one\nstatus=1\ntwo\nstatus=1\nold\none\ntwo\none\ntwo\n"; out.String() != want {
+		t.Errorf("stdout=%q, want %q", out.String(), want)
+	}
+	for _, name := range []string{"keep/", "missing/child", "missing/../keep"} {
+		if !strings.Contains(stderr.String(), "tee: "+name+":") {
+			t.Errorf("missing diagnostic for %q in %q", name, stderr.String())
+		}
+	}
+}
+
+func TestSedInPlacePaths(t *testing.T) {
+	var buf strings.Builder
+	s := NewTestShell(t, &buf)
+	defer s.Close()
+	script := `set -e
+mkdir -p work/dir
+cd work
+echo old > file
+sed -i.bak 's/old/new/' dir/../file
+cat file file.bak
+echo old > ./-
+sed -i 's/old/literal/' -
+cat ./-
+sed -i 's/new/done/' missing/../file file 2>/dev/null || echo status=$?
+cat file
+mkdir -p backups/dir
+echo before > dir/data
+echo 's/before/after/' > script
+sed -i -f missing/../script dir/data 2>/dev/null || echo status=$?
+sed -i'backups/*' -f script -e 'r missing/../file' -e 'R file/../script' dir/data
+cat backups/dir/data dir/data`
+	if err := s.Run(t.Context(), script); err != nil || buf.String() != "new\nold\nliteral\nstatus=2\ndone\nstatus=1\nbefore\nafter\n" {
+		t.Fatalf("error=%v output=%q", err, buf.String())
 	}
 }
