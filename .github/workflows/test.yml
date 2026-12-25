@@ -23,6 +23,9 @@ jobs:
           go-version: "1.27.x"
           check-latest: true
 
+      - name: Check interpreter matches go.mod and local patch
+        run: bash internal/sh/sync.sh --check
+
       - name: Build
         run: make build
 

@@ -24,6 +24,10 @@ archives:
   - name_template: >-
       {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     formats: [tar.gz]
+    files:
+      - LICENSE
+      - README*
+      - internal/sh/LICENSE
 
 checksum:
   name_template: checksums.txt

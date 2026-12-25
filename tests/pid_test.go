@@ -2,8 +2,6 @@ package tests
 
 import (
 	"context"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -18,7 +16,8 @@ import (
 // spelled PPID stays a key.
 func TestShellPIDsAreVirtual(t *testing.T) {
 	var buf strings.Builder
-	s := NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()))
+	s := NewTestShell(t, &buf, shell.WithFS(afero.NewMemMapFs()), shell.WithInheritEnv(false))
+	defer s.Close()
 	script := `echo $$ $PPID ${$} ${PPID} ${#PPID} ${PPID:-x} "$$"
 echo $(( $$ + PPID )); (( PPID == 1 )) && echo arith
 for ((i=PPID; i<2; i++)); do echo loop $i; done
@@ -31,9 +30,11 @@ doc $$ $PPID
 EOF
 eval 'echo eval $$ $PPID'
 declare -A m; m[PPID]=k; echo ${!m[@]}
-env | grep -c MEMSH
+env | grep -Ec '^MEMSH_(P)?PID=' || :
 trap 'echo trap $$' EXIT`
-	_ = s.Run(context.Background(), script)
+	if err := s.Run(context.Background(), script); err != nil {
+		t.Fatal(err)
+	}
 	want := `2 1 2 1 1 1 2
 3
 arith
@@ -54,9 +55,53 @@ trap 2
 	if got != want {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
-	for _, id := range []int{os.Getpid(), os.Getppid()} {
-		if strings.Contains(got, strconv.Itoa(id)) {
-			t.Fatalf("output %q leaks the host process ID %d", got, id)
-		}
+}
+
+func TestVirtualPIDsAtRuntime(t *testing.T) {
+	var buf strings.Builder
+	s := NewTestShell(t, &buf, shell.WithInheritEnv(false))
+	defer s.Close()
+	script := `set -- outer
+cat > /script <<'END'
+echo source "$1" $$ $PPID
+result=inside
+return 7
+echo unreachable
+END
+source /script first; echo $? "$result" "$1"
+. /script second; echo $? "$1"
+alias ids='echo alias $$ $PPID'
+ids
+command eval 'echo command $$ $PPID'
+builtin eval 'echo builtin $$ $PPID'
+name=PPID; echo parent ${!name}
+name='$'; echo process ${!name}
+let 'n=PPID'; echo arithmetic "$n"
+a=(zero one two); echo "${a[PPID]}" "${a[$$]}"
+MEMSH_PID_file=wrong
+eval 'echo $$_file "$$_file"'
+eval 'echo payload > /$$_file'
+cat /2_file
+trap 'echo trap $$_file "$$_file"' EXIT`
+	if err := s.Run(t.Context(), script); err != nil {
+		t.Fatalf("%v: %s", err, buf.String())
+	}
+	want := `source first 2 1
+7 inside outer
+source second 2 1
+7 outer
+alias 2 1
+command 2 1
+builtin 2 1
+parent 1
+process 2
+arithmetic 1
+one two
+2_file 2_file
+payload
+trap 2_file 2_file
+`
+	if got := buf.String(); got != want {
+		t.Fatalf("output = %q, want %q", got, want)
 	}
 }

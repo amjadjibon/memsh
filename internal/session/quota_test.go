@@ -261,3 +261,39 @@ echo ok > /out; echo "rc=$?" >&2`
 		t.Fatalf("missing echo write error in %q", out.String())
 	}
 }
+
+func TestQuotaRefusedBuiltinOutput(t *testing.T) {
+	for _, tc := range []struct{ name, cmd string }{
+		{"alias", "alias"},
+		{"declare", "declare -p word"},
+		{"set", "set -o"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := afero.NewMemMapFs()
+			fs, err := (Limits{MaxBytes: entryCost("/out") + 3}).WrapFS(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, diag strings.Builder
+			s, err := shell.New(shell.WithFS(fs), shell.WithStdIO(strings.NewReader(""), &out, &diag), shell.WithWASMEnabled(false), shell.WithInheritEnv(false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			script := "alias example='echo hello'; declare word=abcdefghijk; " + tc.cmd + " > /out || echo rc=$?; echo ok > /out; cat /out"
+			if err := s.Run(t.Context(), script); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != "rc=1\nok\n" {
+				t.Fatalf("stdout = %q", got)
+			}
+			want := tc.name + ": write /out: " + ErrQuotaExceeded.Error()
+			if got := diag.String(); !strings.HasPrefix(got, want) || strings.Count(got, "\n") != 1 {
+				t.Fatalf("stderr = %q, want one %q error", got, want)
+			}
+			if err := s.Run(t.Context(), "set -e; "+tc.cmd+" > /out; echo unreachable"); err == nil || strings.Contains(out.String(), "unreachable") {
+				t.Fatalf("set -e failed: err=%v output=%q", err, out.String())
+			}
+		})
+	}
+}

@@ -11,18 +11,19 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
 
+	"github.com/amjadjibon/memsh/internal/sh/expand"
+	shinterp "github.com/amjadjibon/memsh/internal/sh/interp"
 	"github.com/amjadjibon/memsh/pkg/network"
 	"github.com/amjadjibon/memsh/pkg/shell/plugins"
 	"github.com/amjadjibon/memsh/pkg/shell/plugins/native"
 	"github.com/spf13/afero"
 	"github.com/tetratelabs/wazero"
-	"mvdan.cc/sh/v3/expand"
+	publicenv "mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -41,7 +42,7 @@ type Shell struct {
 	stdout io.Writer
 	stderr io.Writer
 
-	runner        *interp.Runner
+	runner        *shinterp.Runner
 	plugins       pluginRegistry
 	builtins      map[string]BuiltinFunc
 	nativePlugins map[string]plugins.Plugin
@@ -169,7 +170,7 @@ func (e *shellEnviron) Each(fn func(name string, vr expand.Variable) bool) {
 }
 
 // exportedVar returns the value of name if it is exported in env.
-func exportedVar(env expand.Environ, name string) string {
+func exportedVar(env publicenv.Environ, name string) string {
 	if vr := env.Get(name); vr.Exported && vr.IsSet() {
 		return vr.String()
 	}
@@ -177,9 +178,9 @@ func exportedVar(env expand.Environ, name string) string {
 }
 
 // exportedVars returns every exported, set variable in env.
-func exportedVars(env expand.Environ) map[string]string {
+func exportedVars(env publicenv.Environ) map[string]string {
 	out := make(map[string]string)
-	env.Each(func(name string, vr expand.Variable) bool {
+	env.Each(func(name string, vr publicenv.Variable) bool {
 		if vr.Exported && vr.IsSet() {
 			out[name] = vr.String()
 		}
@@ -237,20 +238,20 @@ func New(opts ...Option) (*Shell, error) {
 
 	shellEnv := newShellEnviron(s.env, s.inheritEnv)
 
-	runner, err := interp.New(
-		interp.StdIO(s.stdin, s.stdout, s.stderr),
-		interp.Env(shellEnv),
+	runner, err := shinterp.New(
+		shinterp.StdIO(s.stdin, s.stdout, s.stderr),
+		shinterp.Env(shellEnv),
 		// mvdan.cc/sh checks Dir against the host filesystem, so start it
 		// at "/" and set the virtual cwd directly below.
-		interp.Dir("/"),
-		interp.OpenHandler(s.openHandler),
-		interp.ReadDirHandler2(s.readDirHandler),
-		interp.StatHandler(s.statHandler),
-		interp.AccessHandler(s.accessHandler),
-		interp.CallHandler(s.callHandler),
-		interp.ProcSubstHandler(s.procSubstHandler),
-		interp.ExecHandlers(s.execHandler),
-		interp.Interactive(true), // enable alias expansion
+		shinterp.Dir("/"),
+		shinterp.OpenHandler(s.openHandler),
+		shinterp.ReadDirHandler2(s.readDirHandler),
+		shinterp.StatHandler(s.statHandler),
+		shinterp.AccessHandler(s.accessHandler),
+		shinterp.CallHandler(s.callHandler),
+		shinterp.ProcSubstHandler(s.procSubstHandler),
+		shinterp.ExecHandlers(s.execHandler),
+		shinterp.Interactive(true), // enable alias expansion
 	)
 	if err != nil {
 		return nil, err
@@ -296,8 +297,8 @@ func (s *Shell) Close() error {
 
 // pluginBuiltins are mvdan.cc/sh builtins that memsh replaces with its own
 // plugin of the same name: printf is more complete, mvdan's pwd -P resolves
-// the path against the host filesystem, and mvdan's echo ignores write
-// errors, so "echo x > f" succeeded when the session quota refused it.
+// the path against the host filesystem, and echo uses the native plugin's
+// output and error handling.
 var pluginBuiltins = map[string]bool{"echo": true, "printf": true, "pwd": true}
 
 // pluginCallPrefix marks a call rewritten by callHandler. A shell word cannot
@@ -315,8 +316,6 @@ func (s *Shell) callHandler(_ context.Context, args []string) ([]string, error) 
 		return args, nil
 	}
 	switch {
-	case name == "eval" || name == "trap":
-		return virtualizeEvalPIDs(args), nil
 	case name == "alias" || name == "unalias":
 		s.trackAliases(args)
 		return args, nil
@@ -461,7 +460,7 @@ func commandStatus(ctx context.Context, args []string, err error) error {
 	if err == nil || errors.Is(err, ErrExit) || ctx.Err() != nil {
 		return err
 	}
-	if errors.As(err, new(interp.ExitStatus)) {
+	if errors.As(err, new(interp.ExitStatus)) || errors.As(err, new(*interp.ExitError)) || shinterp.IsBuiltinResult(err) {
 		return err
 	}
 	if errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) {
@@ -552,7 +551,13 @@ func (s *Shell) dispatch(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			SetCwd:      s.changeDir,
 			Run:         s.Run,
 			Exec:        s.execArgs,
-			Exit:        func() error { return ErrExit },
+			Builtin: func(ctx context.Context, args []string) error {
+				if len(args) == 0 || !shinterp.IsBuiltin(args[0]) {
+					return fmt.Errorf("expected a shell builtin")
+				}
+				return shinterp.HandlerCtx(ctx).Builtin(ctx, args)
+			},
+			Exit: func() error { return ErrExit },
 			AliasLookup: func(name string) (string, bool) {
 				return s.lookupAlias(name)
 			},
@@ -777,33 +782,9 @@ func (s *Shell) Run(ctx context.Context, script string) error {
 	if err != nil {
 		return err
 	}
-	virtualizePIDs(file)
 	err = s.runner.Run(ctx, file)
 	s.cwd = s.commandDir(s.runner.Dir)
 	return err
-}
-
-// virtualizeEvalPIDs applies virtualizePIDs to the source an eval or trap
-// call hands the interpreter, which parses it only at run time.
-func virtualizeEvalPIDs(args []string) []string {
-	if args[0] == "eval" {
-		src := strings.Join(args[1:], " ")
-		if out := virtualizePIDsInSource(src); out != src {
-			return []string{"eval", out}
-		}
-		return args
-	}
-	// trap action signal...; trap -l, -p and "trap - SIG" carry no action.
-	if len(args) < 3 || strings.HasPrefix(args[1], "-") {
-		return args
-	}
-	out := virtualizePIDsInSource(args[1])
-	if out == args[1] {
-		return args
-	}
-	rewritten := slices.Clone(args)
-	rewritten[1] = out
-	return rewritten
 }
 
 // commandDir returns the directory a command runs in, given the runner's

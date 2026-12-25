@@ -1,0 +1,163 @@
+--- a/expand/environ.go
++++ b/expand/environ.go
+@@ -12,6 +12,7 @@
+ 	"strings"
+
+ 	"github.com/amjadjibon/memsh/internal/sh/internal"
++	public "mvdan.cc/sh/v3/expand"
+ )
+
+ // Environ is the base interface for a shell's environment, allowing it to fetch
+@@ -58,12 +59,10 @@
+ 	Set(name string, vr Variable) error
+ }
+
+-//go:generate go tool stringer -type=ValueKind
+-
+ // ValueKind describes which kind of value the variable holds.
+ // While most unset variables will have an [Unknown] kind, an unset variable may
+ // have a kind associated too, such as via `declare -a foo` resulting in [Indexed].
+-type ValueKind uint8
++type ValueKind = public.ValueKind
+
+ const (
+ 	// Unknown is used for unset variables which do not have a kind yet.
+--- a/interp/api.go
++++ b/interp/api.go
+@@ -43,6 +43,7 @@
+ 	"time"
+
+ 	"github.com/amjadjibon/memsh/internal/sh/expand"
++	public "mvdan.cc/sh/v3/interp"
+ 	"mvdan.cc/sh/v3/syntax"
+ )
+
+@@ -154,9 +155,10 @@
+ 	// see [procSubstRegistry]. It must be non-nil.
+ 	procSubsts *procSubstRegistry
+
+-	stdin  stdinFile // e.g. the read end of a pipe
+-	stdout io.Writer
+-	stderr io.Writer
++	stdin     stdinFile // e.g. the read end of a pipe
++	stdout    io.Writer
++	stdoutErr error
++	stderr    io.Writer
+
+ 	ecfg *expand.Config
+ 	ectx context.Context // just so that Runner.Subshell can use it again
+@@ -363,6 +365,11 @@
+ 		if se.fatal {
+ 			e.fatalExit = true
+ 			e.err = err
++		}
++	} else if se, ok := errors.AsType[*public.ExitError](err); ok {
++		e.code, e.exiting = uint8(se.Status()), true
++		if causes := se.Unwrap(); len(causes) > 1 {
++			e.fatalExit, e.err = true, err
+ 		}
+ 	} else if exit, ok := errors.AsType[errBuiltinExitStatus](err); ok {
+ 		*e = exitStatus(exit)
+@@ -1235,9 +1242,7 @@
+ // TODO(v4): replace ExitStatus with [ExitError]; see doc/plan-v4.md.
+
+ // ExitStatus is a non-zero status code resulting from running a shell node.
+-type ExitStatus uint8
+-
+-func (s ExitStatus) Error() string { return fmt.Sprintf("exit status %d", s) }
++type ExitStatus = public.ExitStatus
+
+ // ExitError is an error which exits the entire shell when returned by an
+ // [ExecHandlerFunc], rather than only failing the command at hand.
+--- a/interp/handler.go
++++ b/interp/handler.go
+@@ -21,6 +21,7 @@
+ 	"time"
+
+ 	"github.com/amjadjibon/memsh/internal/sh/expand"
++	public "mvdan.cc/sh/v3/interp"
+ 	"mvdan.cc/sh/v3/syntax"
+ )
+
+@@ -151,7 +152,7 @@
+ // To exit the entire shell rather than just the command, return an error
+ // created via [Exit] or [Fatal].
+ // Any other error will halt the [Runner] and will be returned via the API.
+-type ExecHandlerFunc func(ctx context.Context, args []string) error
++type ExecHandlerFunc = public.ExecHandlerFunc
+
+ // DefaultExecHandler returns the [ExecHandlerFunc] used by default.
+ // It finds binaries in PATH and executes them.
+@@ -517,7 +518,7 @@
+ }
+
+ // AccessMode is a bitmask of file access checks, used by [AccessHandlerFunc].
+-type AccessMode uint32
++type AccessMode = public.AccessMode
+
+ // The values match access(2)'s R_OK, W_OK, and X_OK.
+ const (
+--- a/interp/runner.go
++++ b/interp/runner.go
+@@ -336,15 +336,19 @@
+ 	if r.stdin != nil { // do not leave hc.Stdin as a typed nil
+ 		hc.Stdin = r.stdin
+ 	}
+-	return context.WithValue(ctx, handlerCtxKey{}, hc)
++	return context.WithValue(pluginContext(ctx, hc), handlerCtxKey{}, hc)
+ }
+
+ func (r *Runner) out(s string) {
+-	io.WriteString(r.stdout, s)
++	if r.stdoutErr == nil {
++		_, r.stdoutErr = io.WriteString(r.stdout, s)
++	}
+ }
+
+ func (r *Runner) outf(format string, a ...any) {
+-	fmt.Fprintf(r.stdout, format, a...)
++	if r.stdoutErr == nil {
++		_, r.stdoutErr = fmt.Fprintf(r.stdout, format, a...)
++	}
+ }
+
+ func (r *Runner) errf(format string, a ...any) {
+@@ -660,6 +664,16 @@
+ }
+
+ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
++	// Each nested command (including eval and function bodies) owns its
++	// write failure. Resolve it before stmtSync evaluates !, ERR or set -e.
++	old := r.stdoutErr
++	r.stdoutErr = nil
++	defer func() {
++		if err := r.stdoutErr; err != nil {
++			r.failOutput(cm, err)
++		}
++		r.stdoutErr = old
++	}()
+ 	if r.stop(ctx) {
+ 		return
+ 	}
+--- a/interp/vars.go
++++ b/interp/vars.go
+@@ -10,7 +10,6 @@
+ 	"fmt"
+ 	"maps"
+ 	mathrand "math/rand/v2"
+-	"os"
+ 	"runtime"
+ 	"slices"
+ 	"strconv"
+@@ -345,9 +344,9 @@
+ 		// Note that we don't support some of Bash's flags, such as h or B.
+ 		vr.Kind, vr.Str = expand.String, r.posixOptFlags()
+ 	case "$":
+-		vr.Kind, vr.Str = expand.String, strconv.Itoa(os.Getpid())
++		vr.Kind, vr.Str = expand.String, VirtualPID
+ 	case "PPID":
+-		vr.Kind, vr.Str = expand.String, strconv.Itoa(os.Getppid())
++		vr.Kind, vr.Str = expand.String, VirtualPPID
+ 	case "RANDOM": // not for cryptographic use
+ 		// Without a seed we use the global generator, which is seeded randomly
+ 		// and also uses ChaCha8. Note that [Runner.subshell] does not copy the

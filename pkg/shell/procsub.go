@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"mvdan.cc/sh/v3/interp"
+	"github.com/amjadjibon/memsh/internal/sh/interp"
 	"mvdan.cc/sh/v3/syntax"
 )
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/amjadjibon/memsh/pkg/network"
 	"github.com/amjadjibon/memsh/pkg/shell"
+	"github.com/amjadjibon/memsh/pkg/shell/plugins"
 )
 
 func TestWithBuiltinRegistersRawFunction(t *testing.T) {
@@ -107,5 +108,23 @@ func TestWithUnsafeInterpretersFalseRemovesGatedCommands(t *testing.T) {
 	err = s.Run(context.Background(), "lua -e 'print(1)'")
 	if err == nil || !strings.Contains(err.Error(), "disabled by default") {
 		t.Fatalf("Run(lua) error = %v, want 'disabled by default'", err)
+	}
+}
+
+func TestBuiltinDelegation(t *testing.T) {
+	var buf bytes.Buffer
+	fn := func(ctx context.Context, args []string) error {
+		return plugins.ShellCtx(ctx).Builtin(ctx, args[1:])
+	}
+	s := newTestShell(t, &buf, shell.WithBuiltin("delegate", fn))
+	defer s.Close()
+	if err := s.Run(t.Context(), `delegate eval 'echo $$ $PPID' > /out; cat /out; delegate false || echo status=$?`); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); got != "2 1\nstatus=1\n" {
+		t.Fatalf("got %q", got)
+	}
+	if err := s.Run(t.Context(), "delegate"); err == nil {
+		t.Fatal("empty builtin invocation succeeded")
 	}
 }

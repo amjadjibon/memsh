@@ -254,6 +254,10 @@ func (HelloPlugin) Run(ctx context.Context, args []string) error {
 }
 ```
 
+Use `plugins.ShellCtx(ctx).Builtin(ctx, args)` to delegate to an interpreter builtin.
+The upstream `interp.HandlerCtx(ctx)` exposes command I/O and environment data,
+but its `Builtin` method requires upstream's private runner.
+
 Register at shell creation time:
 
 ```go

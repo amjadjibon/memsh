@@ -76,6 +76,9 @@ type ShellContext struct {
 	// returns the command's own error unreported (wrapping ErrCommandNotFound
 	// when nothing is named args[0]), so the caller decides how to report it.
 	Exec func(ctx context.Context, args []string) error
+	// Builtin invokes a shell-language builtin on the current interpreter.
+	// Pass the command name as args[0], and return the result from Run.
+	Builtin func(ctx context.Context, args []string) error
 	// Exit requests shell termination.
 	Exit func() error
 	// AliasLookup resolves a shell alias by name.

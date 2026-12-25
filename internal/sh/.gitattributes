@@ -1,0 +1,6 @@
+# Unified diff context lines prefix Go tabs with a space.
+memsh.patch whitespace=-space-before-tab
+expand/** linguist-vendored
+internal/** linguist-vendored
+interp/** linguist-vendored
+interp/memsh.go -linguist-vendored
